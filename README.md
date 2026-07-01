@@ -1,0 +1,141 @@
+# FlumeMac
+
+FlumeMac is a native macOS and iPadOS IRC client in development. It is focused on a modern multi-network workflow, flexible window management, user themes, and standards-based IRCv3 support.
+
+## Product Scope
+
+- Native SwiftUI clients for macOS and iPadOS, backed by the shared `FlumeKit` protocol and domain layer.
+- Multiple simultaneous networks/servers with status, channel, and query buffers.
+- macOS multi-window workflows and iPadOS scene/window support where the platform permits it.
+- Built-in and user-created visual themes.
+- IRCv3 extensions that have been ratified as stable. Draft capabilities and commands are intentionally out of scope.
+
+## Current Foundation
+
+- Native Xcode app targets:
+  - `FlumeMac` for macOS 15+
+  - `FlumePad` for iPadOS 18+
+- Swift Package products remain available for command-line builds and parser checks.
+- `FlumeKit` core module for IRC domain, scripting, and protocol parsing.
+- Native three-pane IRC workspace:
+  - networks
+  - buffers
+  - transcript
+  - member list
+- Multi-server, multi-buffer data model with distinct status, channel, and query buffers.
+- Local JSON persistence for networks, buffers, selected theme, aliases, scripts, and current selection.
+- Theme presets inspired by native command-palette tools: restrained tinting, vibrancy, dark materials, and fast controls.
+- Initial script/event pipeline for filtering and reacting to:
+  - `privmsg`
+  - `notice`
+  - `server_notice`
+  - `invite`
+  - `action`
+- IRC line parser with support for:
+  - IRCv3 tags
+  - prefixes
+  - named commands
+  - numeric replies
+  - middle and trailing parameters
+- Stable IRCv3 capability defaults for:
+  - `account-notify`
+  - `account-tag`
+  - `away-notify`
+  - `batch`
+  - `cap-notify`
+  - `chghost`
+  - `echo-message`
+  - `extended-join`
+  - `invite-notify`
+  - `labeled-response`
+  - `message-tags`
+  - `multi-prefix`
+  - `server-time`
+  - `setname`
+  - `userhost-in-names`
+- `IRCSession` actor using `Network.framework` for:
+  - TLS or plain TCP connection setup
+  - inbound byte buffering into IRC lines
+  - parsed async event stream
+  - outbound command serialization
+  - registration handshake with CAP ACK/NAK-aware capability negotiation
+  - PING/PONG keepalive handling
+  - reconnect backoff with single reconnect-task ownership
+- App-model session wiring:
+  - add/edit server settings sheet
+  - connect/disconnect controls
+  - live `IRCSession.events` routing into buffers
+  - channel/private-message buffer creation from incoming traffic
+  - server/status buffer for numerics, connection state, parse errors, and outbound commands
+  - clearer nickname-error and CAP negotiation status messages
+- Native command palette:
+  - `Command-K`
+  - switch networks and buffers
+  - connect or disconnect
+  - add or edit servers
+  - run aliases
+- Slash command handling:
+  - `/join <channel> [key]`
+  - `/part [channel] [reason]`
+  - `/msg <target> <message>`
+  - `/notice <target> <message>`
+  - `/query <nick> [message]`
+  - `/me <action>`
+  - `/nick <nickname>`
+  - `/quote <raw server command>`
+  - `/alias <cmd> <raw command template>`
+
+Alias templates support `$*` or `{args}` placeholders. If no placeholder is present, typed arguments are appended. Templates ending with `:` append arguments directly for IRC trailing parameters.
+- Script runtime boundary:
+  - persisted script definitions
+  - event context and runtime decision types
+  - JavaScriptCore-oriented runtime placeholder behind a protocol
+
+## Run
+
+Open `Flume.xcodeproj` and select either the `FlumeMac` or `FlumePad` scheme.
+
+Command-line macOS build:
+
+```sh
+xcodebuild -project Flume.xcodeproj -scheme FlumeMac -destination 'platform=macOS' build
+```
+
+The original Swift Package executable is also available:
+
+```sh
+CLANG_MODULE_CACHE_PATH=.build/module-cache swift run
+```
+
+Run parser checks:
+
+```sh
+CLANG_MODULE_CACHE_PATH=.build/module-cache swift run ParserCheck
+```
+
+If Xcode is installed, open the package directory in Xcode for a native editing and preview workflow.
+
+The app includes an explicit AppKit activation step so `swift run` can bring the window forward during early development. For distribution and fully native launch behavior, FlumeMac should move to an `.app` bundle target with an `Info.plist`, signing, Dock/menu ownership, and window restoration.
+
+Workspace state is saved as JSON under:
+
+```text
+~/Library/Application Support/FlumeMac/workspace.json
+```
+
+## Architecture Direction
+
+The app should split into four main layers:
+
+- `IRCSession`: socket connection, TLS, SASL, capability negotiation, reconnect, backoff, parsing, and outbound command queue.
+- `WorkspaceStore`: networks, buffers, unread state, scrollback persistence, identity settings, aliases, and notification state.
+- `ScriptRuntime`: JavaScriptCore-backed sandboxed user scripts with event hooks, filters, transforms, command registration, timers, and scoped permissions.
+- `SwiftUI/AppKit UI`: native macOS shell, command palette, theme editor, channel/member panes, transcript rendering, and script console.
+
+## Next Steps
+
+1. Add deterministic unit and integration tests for registration, capability negotiation, SASL, reconnects, parsing, and state routing.
+2. Complete stable IRCv3 behavior and gate each requested capability on full client-side handling.
+3. Refine the adaptive iPad layout and scene restoration for detached buffer windows.
+4. Replace the placeholder script runtime with JavaScriptCore execution and a small permission model.
+5. Add persistence controls for clearing scrollback and exporting/importing workspace state.

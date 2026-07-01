@@ -1,0 +1,205 @@
+import Foundation
+
+public enum IRCEvent: Hashable, Sendable {
+    case message(IRCMessage)
+    case invite(network: String, channel: String, sender: String)
+    case serverNotice(network: String, body: String)
+
+    public var kind: ScriptEventKind {
+        switch self {
+        case .message(let message):
+            switch message.kind {
+            case .privmsg: .privmsg
+            case .notice: .notice
+            case .serverNotice: .serverNotice
+            case .invite: .invite
+            case .action: .action
+            }
+        case .invite:
+            .invite
+        case .serverNotice:
+            .serverNotice
+        }
+    }
+
+    public var text: String {
+        switch self {
+        case .message(let message):
+            message.body
+        case .invite(_, let channel, let sender):
+            "\(sender) invited you to \(channel)"
+        case .serverNotice(_, let body):
+            body
+        }
+    }
+}
+
+public enum ScriptEventKind: String, CaseIterable, Codable, Hashable, Sendable {
+    case privmsg
+    case notice
+    case serverNotice
+    case invite
+    case action
+}
+
+public struct ScriptDefinition: Identifiable, Codable, Hashable, Sendable {
+    public let id: UUID
+    public var name: String
+    public var isEnabled: Bool
+    public var subscribedEvents: Set<ScriptEventKind>
+    public var rules: [ScriptRule]
+    public var source: String
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        isEnabled: Bool,
+        subscribedEvents: Set<ScriptEventKind>,
+        rules: [ScriptRule],
+        source: String
+    ) {
+        self.id = id
+        self.name = name
+        self.isEnabled = isEnabled
+        self.subscribedEvents = subscribedEvents
+        self.rules = rules
+        self.source = source
+    }
+}
+
+public struct ScriptRule: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var match: ScriptMatch
+    public var action: ScriptAction
+
+    public init(id: UUID = UUID(), match: ScriptMatch, action: ScriptAction) {
+        self.id = id
+        self.match = match
+        self.action = action
+    }
+}
+
+public struct HookDefinition: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var isEnabled: Bool
+    public var commandTemplate: String
+
+    public init(id: UUID = UUID(), name: String, isEnabled: Bool, commandTemplate: String) {
+        self.id = id
+        self.name = name
+        self.isEnabled = isEnabled
+        self.commandTemplate = commandTemplate
+    }
+}
+
+public enum ScriptMatch: Codable, Hashable, Sendable {
+    case contains(String)
+    case prefix(String)
+    case eventKind(ScriptEventKind)
+
+    public func matches(_ event: IRCEvent) -> Bool {
+        switch self {
+        case .contains(let value):
+            event.text.localizedCaseInsensitiveContains(value)
+        case .prefix(let value):
+            event.text.localizedCaseInsensitiveCompare(value) == .orderedSame || event.text.hasPrefix(value)
+        case .eventKind(let kind):
+            event.kind == kind
+        }
+    }
+}
+
+public enum ScriptAction: Codable, Hashable, Sendable {
+    case drop
+    case highlight
+    case routeToConsole
+    case runHook(String)
+}
+
+public struct ScriptPipelineDecision: Hashable, Sendable {
+    public var shouldDisplay: Bool
+    public var isHighlighted: Bool
+    public var consoleLines: [String]
+    public var hooks: [String]
+
+    public init(
+        shouldDisplay: Bool = true,
+        isHighlighted: Bool = false,
+        consoleLines: [String] = [],
+        hooks: [String] = []
+    ) {
+        self.shouldDisplay = shouldDisplay
+        self.isHighlighted = isHighlighted
+        self.consoleLines = consoleLines
+        self.hooks = hooks
+    }
+}
+
+public struct ScriptEventPipeline: Sendable {
+    public init() {}
+
+    public func shouldDisplay(_ event: IRCEvent, scripts: [ScriptDefinition]) -> Bool {
+        evaluate(event, scripts: scripts).shouldDisplay
+    }
+
+    public func evaluate(_ event: IRCEvent, scripts: [ScriptDefinition]) -> ScriptPipelineDecision {
+        var decision = ScriptPipelineDecision()
+
+        for script in scripts where script.isEnabled && script.subscribedEvents.contains(event.kind) {
+            for rule in script.rules where rule.match.matches(event) {
+                switch rule.action {
+                case .drop:
+                    decision.shouldDisplay = false
+                case .highlight:
+                    decision.isHighlighted = true
+                case .routeToConsole:
+                    decision.consoleLines.append("[\(script.name)] \(event.text)")
+                case .runHook(let hook):
+                    decision.hooks.append(hook)
+                }
+            }
+        }
+
+        return decision
+    }
+}
+
+public extension ScriptDefinition {
+    static let sampleScripts: [ScriptDefinition] = [
+        ScriptDefinition(
+            name: "Quiet NickServ",
+            isEnabled: true,
+            subscribedEvents: [.notice],
+            rules: [
+                ScriptRule(match: .contains("This nickname is registered"), action: .drop)
+            ],
+            source: """
+            on("notice", event => {
+              if (event.sender == "NickServ") event.drop()
+            })
+            """
+        ),
+        ScriptDefinition(
+            name: "Invite Console",
+            isEnabled: true,
+            subscribedEvents: [.invite, .serverNotice],
+            rules: [
+                ScriptRule(match: .eventKind(.invite), action: .routeToConsole)
+            ],
+            source: """
+            on(["invite", "server_notice"], event => console.log(event))
+            """
+        )
+    ]
+}
+
+public extension HookDefinition {
+    static let sampleHooks: [HookDefinition] = [
+        HookDefinition(
+            name: "notify-build",
+            isEnabled: false,
+            commandTemplate: "NOTICE {sender} :Matched {kind} in {buffer}: {text}"
+        )
+    ]
+}
