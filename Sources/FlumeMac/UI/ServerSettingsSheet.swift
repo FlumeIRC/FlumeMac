@@ -58,6 +58,15 @@ struct ServerSettingsSheet: View {
 
                 Section("Identity") {
                     TextField("Nickname", text: $draft.nickname)
+                    if let nicknameError {
+                        Text(nicknameError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    } else {
+                        Text("Unicode nicknames are prepared using the RFC 8266 PRECIS Nickname profile.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     TextField("Username", text: $draft.username)
                     TextField("Real name", text: $draft.realName)
                     SecureField("Server password", text: $draft.password)
@@ -116,16 +125,30 @@ struct ServerSettingsSheet: View {
     private var canSave: Bool {
         !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !draft.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        !draft.nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        preparedNickname != nil &&
         UInt16(portText) != nil
     }
 
+    private var preparedNickname: String? {
+        try? PRECIS.prepareNickname(draft.nickname)
+    }
+
+    private var nicknameError: String? {
+        do {
+            _ = try PRECIS.prepareNickname(draft.nickname)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     private func save() {
-        guard let port = UInt16(portText) else {
+        guard let port = UInt16(portText), let preparedNickname else {
             return
         }
 
         draft.port = port
+        draft.nickname = preparedNickname
         draft.requestedCapabilities = IRCCapabilityProfile.normalized(
             capabilityText.split(separator: " ").map(String.init)
         )

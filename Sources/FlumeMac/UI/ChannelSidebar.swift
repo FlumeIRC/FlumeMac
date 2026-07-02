@@ -17,6 +17,19 @@ struct ChannelSidebar: View {
                 }
                 Spacer()
                 HStack(spacing: 8) {
+                    if shouldOfferNetworkPaneRestore {
+                        Button {
+                            showNetworkPane()
+                        } label: {
+                            Label("Networks", systemImage: "sidebar.left")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityLabel("Show Network Pane")
+                        .help("Show network pane")
+                    }
+
                     Button {
                         toggleConnection()
                     } label: {
@@ -58,6 +71,16 @@ struct ChannelSidebar: View {
                                 } label: {
                                     Label("Open in Window", systemImage: "macwindow.badge.plus")
                                 }
+
+                                if buffer.kind == .channel {
+                                    Divider()
+
+                                    Button(role: .destructive) {
+                                        model.leaveChannel(networkID: network.id, bufferID: buffer.id)
+                                    } label: {
+                                        Label("Leave Channel", systemImage: "rectangle.portrait.and.arrow.right")
+                                    }
+                                }
                             }
                         }
                     }
@@ -86,6 +109,18 @@ struct ChannelSidebar: View {
             model.disconnectSelectedNetwork()
         } else {
             model.connectSelectedNetwork()
+        }
+    }
+
+    private var shouldOfferNetworkPaneRestore: Bool {
+        model.workspaceLayout.networkPaneMode != .visible
+            || model.workspaceLayout.presentation == .focus
+    }
+
+    private func showNetworkPane() {
+        model.workspaceLayout.networkPaneMode = .visible
+        if model.workspaceLayout.presentation == .focus {
+            model.workspaceLayout.presentation = .expanded
         }
     }
 }

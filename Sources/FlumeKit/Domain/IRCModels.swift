@@ -6,6 +6,7 @@ public struct IRCNetwork: Identifiable, Codable, Hashable, Sendable {
     public var serverAddress: String
     public var serverConfiguration: IRCServerConfiguration?
     public var capabilityProfile: IRCCapabilityProfile
+    public var serverFeatures: IRCServerFeatures
     public var connectionState: ConnectionState
     public var buffers: [IRCBuffer]
     public var unreadCount: Int
@@ -16,6 +17,7 @@ public struct IRCNetwork: Identifiable, Codable, Hashable, Sendable {
         serverAddress: String,
         serverConfiguration: IRCServerConfiguration? = nil,
         capabilityProfile: IRCCapabilityProfile = IRCCapabilityProfile(),
+        serverFeatures: IRCServerFeatures = IRCServerFeatures(),
         connectionState: ConnectionState,
         buffers: [IRCBuffer],
         unreadCount: Int = 0
@@ -25,6 +27,7 @@ public struct IRCNetwork: Identifiable, Codable, Hashable, Sendable {
         self.serverAddress = serverAddress
         self.serverConfiguration = serverConfiguration
         self.capabilityProfile = capabilityProfile
+        self.serverFeatures = serverFeatures
         self.connectionState = connectionState
         self.buffers = buffers
         self.unreadCount = unreadCount
@@ -36,6 +39,7 @@ public struct IRCNetwork: Identifiable, Codable, Hashable, Sendable {
         case serverAddress
         case serverConfiguration
         case capabilityProfile
+        case serverFeatures
         case connectionState
         case buffers
         case unreadCount
@@ -50,6 +54,7 @@ public struct IRCNetwork: Identifiable, Codable, Hashable, Sendable {
         capabilityProfile = try container.decodeIfPresent(IRCCapabilityProfile.self, forKey: .capabilityProfile)
             ?? serverConfiguration.map { IRCCapabilityProfile(requested: $0.requestedCapabilities) }
             ?? IRCCapabilityProfile()
+        serverFeatures = try container.decodeIfPresent(IRCServerFeatures.self, forKey: .serverFeatures) ?? IRCServerFeatures()
         connectionState = try container.decode(ConnectionState.self, forKey: .connectionState)
         buffers = try container.decode([IRCBuffer].self, forKey: .buffers)
         unreadCount = try container.decodeIfPresent(Int.self, forKey: .unreadCount) ?? 0
@@ -70,6 +75,7 @@ public struct IRCBuffer: Identifiable, Codable, Hashable, Sendable {
     public var messages: [IRCMessage]
     public var members: [ChannelMember]
     public var unreadCount: Int
+    public var isJoined: Bool
 
     public init(
         id: UUID = UUID(),
@@ -78,7 +84,8 @@ public struct IRCBuffer: Identifiable, Codable, Hashable, Sendable {
         topic: String,
         messages: [IRCMessage],
         members: [ChannelMember],
-        unreadCount: Int = 0
+        unreadCount: Int = 0,
+        isJoined: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -87,6 +94,23 @@ public struct IRCBuffer: Identifiable, Codable, Hashable, Sendable {
         self.messages = messages
         self.members = members
         self.unreadCount = unreadCount
+        self.isJoined = isJoined
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, name, topic, messages, members, unreadCount, isJoined
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        kind = try container.decode(IRCBufferKind.self, forKey: .kind)
+        name = try container.decode(String.self, forKey: .name)
+        topic = try container.decode(String.self, forKey: .topic)
+        messages = try container.decode([IRCMessage].self, forKey: .messages)
+        members = try container.decode([ChannelMember].self, forKey: .members)
+        unreadCount = try container.decodeIfPresent(Int.self, forKey: .unreadCount) ?? 0
+        isJoined = try container.decodeIfPresent(Bool.self, forKey: .isJoined) ?? false
     }
 }
 
@@ -183,6 +207,9 @@ public enum IRCMessageKind: String, Codable, Hashable, Sendable {
     case serverNotice = "server_notice"
     case invite = "invite"
     case action = "action"
+    case join = "join"
+    case part = "part"
+    case quit = "quit"
 }
 
 public struct ChannelMember: Identifiable, Codable, Hashable, Sendable {

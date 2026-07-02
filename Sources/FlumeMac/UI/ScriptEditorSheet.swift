@@ -124,7 +124,7 @@ struct ScriptEditorSheet: View {
         if let index = selectedIndex {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    ScriptDetailEditor(draft: $drafts[index])
+                    ScriptDetailEditor(draft: $drafts[index], networks: model.networks)
                     HookDefinitionsEditor(hooks: $hookDrafts)
                 }
                 .padding(18)
@@ -181,6 +181,7 @@ struct ScriptEditorSheet: View {
 
 private struct ScriptDetailEditor: View {
     @Binding var draft: ScriptDraft
+    var networks: [IRCNetwork]
     @Environment(\.flumeTheme) private var theme
 
     var body: some View {
@@ -193,6 +194,22 @@ private struct ScriptDetailEditor: View {
 
                     Toggle("Enabled", isOn: $draft.isEnabled)
                         .toggleStyle(.switch)
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel("Scope")
+                    Picker("Apply Filter", selection: $draft.scope) {
+                        Text("All Networks and Channels")
+                            .tag(ScriptScope.global)
+
+                        ForEach(networks) { network in
+                            ForEach(network.buffers.filter { $0.kind == .channel }) { buffer in
+                                Text("\(network.name) — \(buffer.name)")
+                                    .tag(ScriptScope.channel(networkID: network.id, bufferID: buffer.id))
+                            }
+                        }
+                    }
+                    .pickerStyle(.menu)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -371,6 +388,7 @@ private struct ScriptDraft: Identifiable, Equatable {
     var subscribedEvents: Set<ScriptEventKind>
     var rules: [ScriptRuleDraft]
     var source: String
+    var scope: ScriptScope
 
     init(
         id: UUID = UUID(),
@@ -378,7 +396,8 @@ private struct ScriptDraft: Identifiable, Equatable {
         isEnabled: Bool,
         subscribedEvents: Set<ScriptEventKind> = Set(ScriptEventKind.allCases),
         rules: [ScriptRuleDraft] = [ScriptRuleDraft()],
-        source: String = ""
+        source: String = "",
+        scope: ScriptScope = .global
     ) {
         self.id = id
         self.name = name
@@ -386,6 +405,7 @@ private struct ScriptDraft: Identifiable, Equatable {
         self.subscribedEvents = subscribedEvents
         self.rules = rules
         self.source = source
+        self.scope = scope
     }
 
     init(_ definition: ScriptDefinition) {
@@ -395,6 +415,7 @@ private struct ScriptDraft: Identifiable, Equatable {
         subscribedEvents = definition.subscribedEvents
         rules = definition.rules.map(ScriptRuleDraft.init)
         source = definition.source
+        scope = definition.scope
     }
 
     var definition: ScriptDefinition {
@@ -404,7 +425,8 @@ private struct ScriptDraft: Identifiable, Equatable {
             isEnabled: isEnabled,
             subscribedEvents: subscribedEvents,
             rules: rules.map(\.rule),
-            source: source
+            source: source,
+            scope: scope
         )
     }
 }
@@ -563,6 +585,9 @@ private extension ScriptEventKind {
         case .serverNotice: "Server"
         case .invite: "Invites"
         case .action: "Actions"
+        case .join: "Joins"
+        case .part: "Parts"
+        case .quit: "Quits"
         }
     }
 }

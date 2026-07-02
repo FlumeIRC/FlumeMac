@@ -32,35 +32,137 @@ struct IRCWorkspaceView: View {
 private struct FlexibleWorkspaceView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.flumeTheme) private var theme
+    @State private var showsAutoHiddenNetworkPane = false
+    @State private var networkPaneDismissTask: Task<Void, Never>?
 
     var body: some View {
+        ZStack(alignment: .leading) {
+            HStack(spacing: 0) {
+                if showsInlineNetworkPane {
+                    networkPane
+                }
+
+                if model.workspaceLayout.presentation != .focus, model.workspaceLayout.showsBuffers {
+                    ChannelSidebar()
+                        .frame(width: CGFloat(model.workspaceLayout.bufferColumnWidth))
+                        .background(theme.sidebarTint.opacity(0.48))
+
+                    PaneResizeHandle(width: $model.workspaceLayout.bufferColumnWidth, range: 180...340)
+                }
+
+                TranscriptPane()
+                    .frame(minWidth: 430)
+
+                if model.workspaceLayout.showsMembers, model.workspaceLayout.presentation == .expanded {
+                    PaneResizeHandle(width: $model.workspaceLayout.memberColumnWidth, range: 150...280)
+
+                    MemberList()
+                        .frame(width: CGFloat(model.workspaceLayout.memberColumnWidth))
+                        .background(theme.sidebarTint.opacity(0.32))
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if usesAutoHideNetworkPane, showsAutoHiddenNetworkPane {
+                    dismissAutoHiddenNetworkPane()
+                }
+            }
+
+            if usesAutoHideNetworkPane {
+                autoHideRevealArea
+
+                if showsAutoHiddenNetworkPane {
+                    networkPane
+                        .background(.ultraThinMaterial)
+                        .shadow(color: .black.opacity(0.35), radius: 18, x: 8)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                        .zIndex(2)
+                        .onHover { isInside in
+                            if isInside {
+                                revealAutoHiddenNetworkPane()
+                            } else {
+                                scheduleNetworkPaneDismissal()
+                            }
+                        }
+                }
+            }
+        }
+        .onChange(of: model.workspaceLayout.networkPaneMode) { _, mode in
+            networkPaneDismissTask?.cancel()
+            if mode != .autoHide {
+                showsAutoHiddenNetworkPane = false
+            }
+        }
+        .onDisappear {
+            networkPaneDismissTask?.cancel()
+        }
+    }
+
+    private var showsInlineNetworkPane: Bool {
+        model.workspaceLayout.presentation != .focus
+            && model.workspaceLayout.networkPaneMode == .visible
+    }
+
+    private var usesAutoHideNetworkPane: Bool {
+        model.workspaceLayout.networkPaneMode == .autoHide
+    }
+
+    private var networkPane: some View {
         HStack(spacing: 0) {
-            if model.workspaceLayout.presentation != .focus, model.workspaceLayout.showsNetworks {
-                NetworkSidebar()
-                    .frame(width: CGFloat(model.workspaceLayout.networkColumnWidth))
-                    .background(theme.sidebarTint.opacity(0.72))
+            NetworkSidebar()
+                .frame(width: CGFloat(model.workspaceLayout.networkColumnWidth))
+                .background(theme.sidebarTint.opacity(0.92))
 
-                PaneResizeHandle(width: $model.workspaceLayout.networkColumnWidth, range: 168...320)
+            PaneResizeHandle(width: $model.workspaceLayout.networkColumnWidth, range: 168...320)
+        }
+    }
+
+    private var autoHideRevealArea: some View {
+        Rectangle()
+            .fill(.clear)
+            .frame(width: 8)
+            .contentShape(Rectangle())
+            .zIndex(3)
+            .onHover { isInside in
+                if isInside {
+                    revealAutoHiddenNetworkPane()
+                } else {
+                    scheduleNetworkPaneDismissal()
+                }
+            }
+            .onTapGesture {
+                revealAutoHiddenNetworkPane()
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Show Network Pane")
+            .accessibilityAddTraits(.isButton)
+    }
+
+    private func revealAutoHiddenNetworkPane() {
+        networkPaneDismissTask?.cancel()
+        withAnimation(.easeOut(duration: 0.18)) {
+            showsAutoHiddenNetworkPane = true
+        }
+    }
+
+    private func scheduleNetworkPaneDismissal() {
+        networkPaneDismissTask?.cancel()
+        networkPaneDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else {
+                return
             }
 
-            if model.workspaceLayout.presentation != .focus, model.workspaceLayout.showsBuffers {
-                ChannelSidebar()
-                    .frame(width: CGFloat(model.workspaceLayout.bufferColumnWidth))
-                    .background(theme.sidebarTint.opacity(0.48))
-
-                PaneResizeHandle(width: $model.workspaceLayout.bufferColumnWidth, range: 180...340)
+            withAnimation(.easeIn(duration: 0.16)) {
+                showsAutoHiddenNetworkPane = false
             }
+        }
+    }
 
-            TranscriptPane()
-                .frame(minWidth: 430)
-
-            if model.workspaceLayout.showsMembers, model.workspaceLayout.presentation == .expanded {
-                PaneResizeHandle(width: $model.workspaceLayout.memberColumnWidth, range: 150...280)
-
-                MemberList()
-                    .frame(width: CGFloat(model.workspaceLayout.memberColumnWidth))
-                    .background(theme.sidebarTint.opacity(0.32))
-            }
+    private func dismissAutoHiddenNetworkPane() {
+        networkPaneDismissTask?.cancel()
+        withAnimation(.easeIn(duration: 0.16)) {
+            showsAutoHiddenNetworkPane = false
         }
     }
 }

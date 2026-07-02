@@ -1,7 +1,13 @@
 import Foundation
 
 public struct IRCNamesParser: Sendable {
-    public init() {}
+    private let prefixModes: [Character: MemberMode]
+
+    public init(prefixModes: [Character: MemberMode] = [
+        "~": .owner, "&": .admin, "@": .operatorUser, "%": .halfOperator, "+": .voiced
+    ]) {
+        self.prefixModes = prefixModes
+    }
 
     public func parse(_ source: String) -> [ChannelMember] {
         source
@@ -13,7 +19,7 @@ public struct IRCNamesParser: Sendable {
         var nick = source
         var modes = Set<MemberMode>()
 
-        while let first = nick.first, let mode = MemberMode(prefix: first) {
+        while let first = nick.first, let mode = prefixModes[first] {
             modes.insert(mode)
             nick.removeFirst()
         }

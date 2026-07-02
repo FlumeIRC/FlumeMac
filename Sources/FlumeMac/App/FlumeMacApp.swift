@@ -53,7 +53,11 @@ struct FlumeMacApp: App {
 
                 Divider()
 
-                Toggle("Show Networks", isOn: $model.workspaceLayout.showsNetworks)
+                Picker("Network Pane", selection: $model.workspaceLayout.networkPaneMode) {
+                    ForEach(NetworkPaneMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
                 Toggle("Show Buffers", isOn: $model.workspaceLayout.showsBuffers)
                 Toggle("Show Members", isOn: $model.workspaceLayout.showsMembers)
 

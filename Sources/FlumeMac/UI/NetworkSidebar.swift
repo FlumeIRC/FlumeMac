@@ -11,13 +11,18 @@ struct NetworkSidebar: View {
                 Text("Flume")
                     .font(.system(size: 22, weight: .semibold, design: .rounded))
                 Spacer()
-                Button {
-                    model.presentServerSettings()
-                } label: {
-                    Image(systemName: "plus")
+                HStack(spacing: 8) {
+                    WorkspaceLayoutMenu()
+
+                    Button {
+                        model.presentServerSettings()
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Add network")
                 }
-                .buttonStyle(.borderless)
-                .help("Add network")
+                .foregroundStyle(theme.accent)
             }
             .padding(.horizontal, 16)
             .padding(.top, 18)

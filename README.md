@@ -31,6 +31,18 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - `server_notice`
   - `invite`
   - `action`
+  - `join`
+  - `part`
+  - `quit`
+- Persisted filter scopes:
+  - global across all networks and channels
+  - one specific channel
+- Client-side PRECIS preparation helpers for:
+  - RFC 8266 nicknames
+  - RFC 8265 case-mapped usernames
+  - RFC 8265 opaque strings
+- Swift Testing coverage for scoped filters, PRECIS preparation, IRCv3 negotiation,
+  ISUPPORT parsing, CTCP, SASL chunking, and Unicode-safe IRC line splitting.
 - IRC line parser with support for:
   - IRCv3 tags
   - prefixes
@@ -47,11 +59,11 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - `echo-message`
   - `extended-join`
   - `invite-notify`
-  - `labeled-response`
   - `message-tags`
   - `multi-prefix`
   - `server-time`
   - `setname`
+  - `standard-replies`
   - `userhost-in-names`
 - `IRCSession` actor using `Network.framework` for:
   - TLS or plain TCP connection setup
@@ -59,8 +71,11 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - parsed async event stream
   - outbound command serialization
   - registration handshake with CAP ACK/NAK-aware capability negotiation
+  - CAP 302 multi-line capability discovery and capability gating
+  - SASL PLAIN payload chunking
   - PING/PONG keepalive handling
   - reconnect backoff with single reconnect-task ownership
+  - ordered, rate-limited outbound chat queue
 - App-model session wiring:
   - add/edit server settings sheet
   - connect/disconnect controls
@@ -68,6 +83,10 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - channel/private-message buffer creation from incoming traffic
   - server/status buffer for numerics, connection state, parse errors, and outbound commands
   - clearer nickname-error and CAP negotiation status messages
+  - CASEMAPPING, CHANTYPES, PREFIX, and CHANMODES handling from ISUPPORT
+  - JOIN, PART, QUIT, KICK, NICK, NAMES, and member-mode state updates
+  - CTCP request/reply display and common automatic replies
+  - Unicode-safe 512-byte message splitting
 - Native command palette:
   - `Command-K`
   - switch networks and buffers
@@ -134,8 +153,8 @@ The app should split into four main layers:
 
 ## Next Steps
 
-1. Add deterministic unit and integration tests for registration, capability negotiation, SASL, reconnects, parsing, and state routing.
-2. Complete stable IRCv3 behavior and gate each requested capability on full client-side handling.
-3. Refine the adaptive iPad layout and scene restoration for detached buffer windows.
+1. Add deterministic transport-level tests for registration, reconnect timing, and complete state routing.
+2. Refine the adaptive iPad layout and scene restoration for detached buffer windows.
+3. Refine the hidden/auto-hidden network-pane recovery control so it fits the channel header without looking visually out of place.
 4. Replace the placeholder script runtime with JavaScriptCore execution and a small permission model.
 5. Add persistence controls for clearing scrollback and exporting/importing workspace state.

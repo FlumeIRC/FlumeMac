@@ -57,7 +57,7 @@ public struct IRCServerConfiguration: Codable, Equatable, Hashable, Sendable {
         if saslPassword != nil, !capabilities.contains(IRCCapabilityName.sasl) {
             capabilities.append(IRCCapabilityName.sasl)
         }
-        self.requestedCapabilities = IRCCapabilityProfile.normalized(capabilities)
+        self.requestedCapabilities = IRCCapabilityProfile.supportedNames(from: capabilities)
         self.autoJoinChannels = Self.normalizedAutoJoinChannels(autoJoinChannels)
         self.autoConnect = autoConnect
     }
@@ -167,6 +167,9 @@ public actor IRCSession {
     private var capabilityProfile: IRCCapabilityProfile
     private var isAuthenticatingWithSASL = false
     private var didSendCapEnd = false
+    private var isCollectingCapabilityList = false
+    private var queuedLines: [String] = []
+    private var outboundDrainTask: Task<Void, Never>?
 
     public init(configuration: IRCServerConfiguration, parser: IRCParser = IRCParser()) {
         self.configuration = configuration
@@ -197,8 +200,13 @@ public actor IRCSession {
         reconnectTask?.cancel()
         reconnectTask = nil
         pendingCapabilities.removeAll()
+        inboundBuffer.removeAll()
         isAuthenticatingWithSASL = false
         didSendCapEnd = false
+        isCollectingCapabilityList = false
+        queuedLines.removeAll()
+        outboundDrainTask?.cancel()
+        outboundDrainTask = nil
         capabilityProfile = IRCCapabilityProfile(requested: configuration.requestedCapabilities)
         eventContinuation.yield(.capabilitiesUpdated(capabilityProfile))
         transition(to: .connecting)
@@ -214,7 +222,7 @@ public actor IRCSession {
         nwConnection.stateUpdateHandler = { [weak self] newState in
             guard let self else { return }
             Task {
-                await self.handleConnectionState(newState)
+                await self.handleConnectionState(newState, connection: nwConnection)
             }
         }
 
@@ -229,6 +237,10 @@ public actor IRCSession {
         pendingCapabilities.removeAll()
         isAuthenticatingWithSASL = false
         didSendCapEnd = false
+        isCollectingCapabilityList = false
+        queuedLines.removeAll()
+        outboundDrainTask?.cancel()
+        outboundDrainTask = nil
         capabilityProfile = IRCCapabilityProfile(requested: configuration.requestedCapabilities)
         eventContinuation.yield(.capabilitiesUpdated(capabilityProfile))
         connection?.cancel()
@@ -269,10 +281,43 @@ public actor IRCSession {
         })
     }
 
-    private func handleConnectionState(_ newState: NWConnection.State) {
+    public func sendQueued(_ message: RawIRCMessage) throws {
+        guard connection != nil else {
+            throw IRCSessionError.notConnected
+        }
+        queuedLines.append(parser.serialize(message))
+        guard outboundDrainTask == nil else {
+            return
+        }
+
+        outboundDrainTask = Task { [weak self] in
+            await self?.drainOutboundQueue()
+        }
+    }
+
+    private func drainOutboundQueue() async {
+        while !Task.isCancelled, !queuedLines.isEmpty {
+            let line = queuedLines.removeFirst()
+            do {
+                try sendRaw(line)
+            } catch {
+                fail(String(describing: error))
+                break
+            }
+            if !queuedLines.isEmpty {
+                try? await Task.sleep(for: .milliseconds(650))
+            }
+        }
+        outboundDrainTask = nil
+    }
+
+    private func handleConnectionState(_ newState: NWConnection.State, connection sourceConnection: NWConnection) {
+        guard connection === sourceConnection else {
+            return
+        }
+
         switch newState {
         case .ready:
-            reconnectAttempt = 0
             reconnectTask?.cancel()
             reconnectTask = nil
             transition(to: .connected)
@@ -295,9 +340,8 @@ public actor IRCSession {
     private func register() {
         do {
             if !configuration.requestedCapabilities.isEmpty {
-                pendingCapabilities = Set(configuration.requestedCapabilities.map { $0.lowercased() })
+                isCollectingCapabilityList = true
                 try sendCommand("CAP", parameters: ["LS", "302"])
-                try sendCommand("CAP", parameters: ["REQ"], trailing: configuration.requestedCapabilities.joined(separator: " "))
             }
 
             if let password = configuration.password {
@@ -323,6 +367,10 @@ public actor IRCSession {
     }
 
     private func handleReceive(data: Data?, isComplete: Bool, error: NWError?, connection: NWConnection) {
+        guard self.connection === connection else {
+            return
+        }
+
         if let data, !data.isEmpty {
             inboundBuffer.append(data)
             drainInboundBuffer()
@@ -381,6 +429,7 @@ public actor IRCSession {
                 sendSASLPlainPayload()
             }
         case .numeric(1):
+            reconnectAttempt = 0
             transition(to: .registered)
         case .numeric(903):
             isAuthenticatingWithSASL = false
@@ -404,6 +453,24 @@ public actor IRCSession {
             let source = message.trailing ?? message.parameters.dropFirst(2).joined(separator: " ")
             capabilityProfile.updateAvailable(IRCCapabilityProfile.parseList(source))
             eventContinuation.yield(.capabilitiesUpdated(capabilityProfile))
+            let hasContinuation = message.parameters.dropFirst(2).contains("*")
+            guard !hasContinuation else {
+                return
+            }
+
+            isCollectingCapabilityList = false
+            capabilityProfile.acknowledge([IRCCapabilityName.capNotify])
+            let availableNames = Set(capabilityProfile.available.map(\.name))
+            let requestable = configuration.requestedCapabilities.filter {
+                $0 != IRCCapabilityName.capNotify && availableNames.contains($0)
+            }
+            pendingCapabilities = Set(requestable)
+            eventContinuation.yield(.capabilitiesUpdated(capabilityProfile))
+            if requestable.isEmpty {
+                sendCapEndIfReady()
+            } else {
+                try? sendCommand("CAP", parameters: ["REQ"], trailing: requestable.joined(separator: " "))
+            }
         case "ACK", "NAK":
             let source = message.trailing ?? message.parameters.dropFirst(2).joined(separator: " ")
             let capabilities = IRCCapabilityProfile.names(from: source)
@@ -459,8 +526,13 @@ public actor IRCSession {
         connection?.cancel()
         connection = nil
         pendingCapabilities.removeAll()
+        inboundBuffer.removeAll()
         isAuthenticatingWithSASL = false
         didSendCapEnd = false
+        isCollectingCapabilityList = false
+        queuedLines.removeAll()
+        outboundDrainTask?.cancel()
+        outboundDrainTask = nil
         capabilityProfile = IRCCapabilityProfile(requested: configuration.requestedCapabilities)
         eventContinuation.yield(.capabilitiesUpdated(capabilityProfile))
 
@@ -505,11 +577,14 @@ public actor IRCSession {
         }
 
         let username = configuration.saslUsername?.isEmpty == false ? configuration.saslUsername! : configuration.nickname
-        try? sendCommand("AUTHENTICATE", parameters: [IRCSASL.plainPayload(username: username, password: password)])
+        let payload = IRCSASL.plainPayload(username: username, password: password)
+        for chunk in IRCSASL.authenticateChunks(for: payload) {
+            try? sendCommand("AUTHENTICATE", parameters: [chunk])
+        }
     }
 
     private func sendCapEndIfReady() {
-        guard pendingCapabilities.isEmpty, !isAuthenticatingWithSASL, !didSendCapEnd else {
+        guard !isCollectingCapabilityList, pendingCapabilities.isEmpty, !isAuthenticatingWithSASL, !didSendCapEnd else {
             return
         }
 

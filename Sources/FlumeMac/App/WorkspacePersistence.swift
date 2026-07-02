@@ -33,9 +33,14 @@ struct LocalWorkspaceStore: Sendable {
         snapshot.networks = snapshot.networks.map { network in
             var network = network
             network.connectionState = .disconnected
+            network.serverFeatures = IRCServerFeatures()
             network.capabilityProfile = network.serverConfiguration.map {
                 IRCCapabilityProfile(requested: $0.requestedCapabilities)
             } ?? IRCCapabilityProfile()
+            for bufferIndex in network.buffers.indices where network.buffers[bufferIndex].kind == .channel {
+                network.buffers[bufferIndex].isJoined = false
+                network.buffers[bufferIndex].members = []
+            }
             return network
         }
         return snapshot

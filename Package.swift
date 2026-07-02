@@ -27,6 +27,11 @@ let package = Package(
             name: "ParserCheck",
             dependencies: ["FlumeKit"],
             path: "Tools/ParserCheck"
+        ),
+        .testTarget(
+            name: "FlumeKitTests",
+            dependencies: ["FlumeKit"],
+            path: "Tests/FlumeKitTests"
         )
     ]
 )

@@ -51,51 +51,7 @@ struct MemberList: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .contextMenu {
-                            Button {
-                                model.requestWhois(for: member.nick)
-                            } label: {
-                                Label("WHOIS", systemImage: "person.text.rectangle")
-                            }
-
-                            Button {
-                                model.openQuery(with: member.nick)
-                            } label: {
-                                Label("Open Query", systemImage: "bubble.left.and.bubble.right")
-                            }
-
-                            Divider()
-
-                            Button {
-                                model.setMemberMode(.operatorUser, enabled: true, nick: member.nick)
-                            } label: {
-                                Label("Give Operator", systemImage: "star.circle")
-                            }
-
-                            Button {
-                                model.setMemberMode(.operatorUser, enabled: false, nick: member.nick)
-                            } label: {
-                                Label("Remove Operator", systemImage: "star.slash")
-                            }
-
-                            Button {
-                                model.setMemberMode(.voiced, enabled: true, nick: member.nick)
-                            } label: {
-                                Label("Give Voice", systemImage: "plus.message")
-                            }
-
-                            Button {
-                                model.setMemberMode(.voiced, enabled: false, nick: member.nick)
-                            } label: {
-                                Label("Remove Voice", systemImage: "minus.message")
-                            }
-
-                            Divider()
-
-                            Button(role: .destructive) {
-                                model.kickMember(member.nick)
-                            } label: {
-                                Label("Kick", systemImage: "person.crop.circle.badge.xmark")
-                            }
+                            NickActionsMenu(nick: member.nick)
                         }
                     }
                 }

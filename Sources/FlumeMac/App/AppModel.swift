@@ -83,6 +83,20 @@ final class AppModel: ObservableObject {
         selectedBuffer?.members ?? []
     }
 
+    var canModerateSelectedChannel: Bool {
+        guard
+            selectedBuffer?.kind == .channel,
+            let ownNickname = selectedNetwork?.serverConfiguration?.nickname,
+            let ownMember = selectedMembers.first(where: {
+                $0.nick.caseInsensitiveCompare(ownNickname) == .orderedSame
+            })
+        else {
+            return false
+        }
+
+        return !ownMember.modes.isDisjoint(with: [.owner, .admin, .operatorUser])
+    }
+
     var detachedBuffers: [DetachedBuffer] {
         workspaceLayout.detachedBuffers
     }
@@ -257,6 +271,76 @@ final class AppModel: ObservableObject {
         }
 
         sendKick(channel: channel, nick: nick, reason: "Requested", networkID: targetNetworkID, session: session)
+    }
+
+    func banMember(_ nick: String, networkID: IRCNetwork.ID? = nil) {
+        let targetNetworkID = networkID ?? selection.networkID
+        guard let channel = selectedChannelName(networkID: targetNetworkID),
+              let session = sessions[targetNetworkID]
+        else {
+            appendServerMessage("Select a connected channel before banning a member.", networkID: targetNetworkID)
+            return
+        }
+
+        let mask = banMask(for: nick)
+        sendModeChange(channel: channel, mode: "+b", arguments: [mask], networkID: targetNetworkID, session: session)
+    }
+
+    func kickBanMember(_ nick: String, networkID: IRCNetwork.ID? = nil) {
+        let targetNetworkID = networkID ?? selection.networkID
+        guard let channel = selectedChannelName(networkID: targetNetworkID),
+              let session = sessions[targetNetworkID]
+        else {
+            appendServerMessage("Select a connected channel before kick-banning a member.", networkID: targetNetworkID)
+            return
+        }
+
+        let mask = banMask(for: nick)
+        appendServerMessage("Banning \(mask) and kicking \(nick) from \(channel)...", networkID: targetNetworkID)
+        Task { [session] in
+            try? await session.sendCommand("MODE", parameters: [channel, "+b", mask])
+            try? await session.sendCommand("KICK", parameters: [channel, nick], trailing: "Requested")
+        }
+    }
+
+    func sendCTCP(_ command: String, to nick: String, networkID: IRCNetwork.ID? = nil) {
+        let targetNetworkID = networkID ?? selection.networkID
+        guard let session = sessions[targetNetworkID] else {
+            appendServerMessage("Not connected.", networkID: targetNetworkID)
+            return
+        }
+
+        let trimmedNick = nick.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCommand = command.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !trimmedNick.isEmpty, !trimmedCommand.isEmpty else {
+            return
+        }
+
+        appendServerMessage("Sending CTCP \(trimmedCommand) to \(trimmedNick)...", networkID: targetNetworkID)
+        Task { [session] in
+            try? await session.sendQueued(
+                RawIRCMessage(
+                    command: IRCCommand("PRIVMSG"),
+                    parameters: [trimmedNick],
+                    trailing: IRCCTCPMessage.parse("\u{1}\(trimmedCommand)\u{1}")?.encoded
+                )
+            )
+        }
+    }
+
+    func leaveChannel(networkID: IRCNetwork.ID, bufferID: IRCBuffer.ID) {
+        guard
+            let buffer = buffer(networkID: networkID, bufferID: bufferID),
+            buffer.kind == .channel,
+            let session = sessions[networkID]
+        else {
+            appendServerMessage("Not connected.", networkID: networkID)
+            return
+        }
+
+        Task { [session] in
+            try? await session.sendCommand("PART", parameters: [buffer.name])
+        }
     }
 
     func resetWorkspaceLayout() {
@@ -450,29 +534,28 @@ final class AppModel: ObservableObject {
             return
         }
 
-        let nick = network.serverConfiguration?.nickname ?? "me"
-        let clientMessageID = makeClientMessageID()
-        appendMessage(
-            IRCMessage(
-                kind: .privmsg,
-                sender: nick,
-                body: text,
-                timestamp: Date(),
-                clientOnlyTags: [clientMessageIDTag: clientMessageID]
-            ),
-            networkID: networkID,
-            bufferID: targetBufferID
-        )
-
-        Task { [session] in
-            try? await session.send(
+        let placeholderTags: [String: String?] = ["+\(clientMessageIDTag)": makeClientMessageID()]
+        var outbound: [RawIRCMessage] = []
+        for chunk in IRCMessageSplitter.trailingChunks(
+            command: "PRIVMSG",
+            parameters: [buffer.name],
+            tags: placeholderTags,
+            text: text
+        ) {
+            let clientMessageID = appendLocalMessage(kind: .privmsg, body: chunk, target: buffer.name, network: network)
+            outbound.append(
                 RawIRCMessage(
                     tags: ["+\(clientMessageIDTag)": clientMessageID],
                     command: IRCCommand("PRIVMSG"),
                     parameters: [buffer.name],
-                    trailing: text
+                    trailing: chunk
                 )
             )
+        }
+        Task { [session] in
+            for message in outbound {
+                try? await session.sendQueued(message)
+            }
         }
     }
 
@@ -641,16 +724,28 @@ final class AppModel: ObservableObject {
             return
         }
 
-        let clientMessageID = appendLocalMessage(kind: .privmsg, body: parsed.arguments, target: target, network: network)
-        Task { [session] in
-            try? await session.send(
+        let placeholderTags: [String: String?] = ["+\(clientMessageIDTag)": makeClientMessageID()]
+        var outbound: [RawIRCMessage] = []
+        for chunk in IRCMessageSplitter.trailingChunks(
+            command: "PRIVMSG",
+            parameters: [target],
+            tags: placeholderTags,
+            text: parsed.arguments
+        ) {
+            let clientMessageID = appendLocalMessage(kind: .privmsg, body: chunk, target: target, network: network)
+            outbound.append(
                 RawIRCMessage(
                     tags: ["+\(clientMessageIDTag)": clientMessageID],
                     command: IRCCommand("PRIVMSG"),
                     parameters: [target],
-                    trailing: parsed.arguments
+                    trailing: chunk
                 )
             )
+        }
+        Task { [session] in
+            for message in outbound {
+                try? await session.sendQueued(message)
+            }
         }
     }
 
@@ -661,16 +756,28 @@ final class AppModel: ObservableObject {
             return
         }
 
-        let clientMessageID = appendLocalMessage(kind: .notice, body: parsed.arguments, target: target, network: network)
-        Task { [session] in
-            try? await session.send(
+        let placeholderTags: [String: String?] = ["+\(clientMessageIDTag)": makeClientMessageID()]
+        var outbound: [RawIRCMessage] = []
+        for chunk in IRCMessageSplitter.trailingChunks(
+            command: "NOTICE",
+            parameters: [target],
+            tags: placeholderTags,
+            text: parsed.arguments
+        ) {
+            let clientMessageID = appendLocalMessage(kind: .notice, body: chunk, target: target, network: network)
+            outbound.append(
                 RawIRCMessage(
                     tags: ["+\(clientMessageIDTag)": clientMessageID],
                     command: IRCCommand("NOTICE"),
                     parameters: [target],
-                    trailing: parsed.arguments
+                    trailing: chunk
                 )
             )
+        }
+        Task { [session] in
+            for message in outbound {
+                try? await session.sendQueued(message)
+            }
         }
     }
 
@@ -695,16 +802,30 @@ final class AppModel: ObservableObject {
             return
         }
 
-        let clientMessageID = appendLocalMessage(kind: .action, body: arguments, target: target, network: network)
-        Task { [session] in
-            try? await session.send(
+        let placeholderTags: [String: String?] = ["+\(clientMessageIDTag)": makeClientMessageID()]
+        var outbound: [RawIRCMessage] = []
+        for chunk in IRCMessageSplitter.trailingChunks(
+            command: "PRIVMSG",
+            parameters: [target],
+            tags: placeholderTags,
+            text: arguments,
+            wrappingPrefix: "\u{1}ACTION ",
+            wrappingSuffix: "\u{1}"
+        ) {
+            let clientMessageID = appendLocalMessage(kind: .action, body: chunk, target: target, network: network)
+            outbound.append(
                 RawIRCMessage(
                     tags: ["+\(clientMessageIDTag)": clientMessageID],
                     command: IRCCommand("PRIVMSG"),
                     parameters: [target],
-                    trailing: "\u{1}ACTION \(arguments)\u{1}"
+                    trailing: IRCCTCPMessage(command: "ACTION", parameters: chunk).encoded
                 )
             )
+        }
+        Task { [session] in
+            for message in outbound {
+                try? await session.sendQueued(message)
+            }
         }
     }
 
@@ -1061,8 +1182,10 @@ final class AppModel: ObservableObject {
             appendServerMessage("Reconnecting in \(Int(seconds))s...", networkID: networkID)
         case .disconnected:
             updateConnectionState(networkID: networkID, state: .disconnected)
+            clearTransientChannelState(networkID: networkID)
         case .failed(let reason):
             updateConnectionState(networkID: networkID, state: .disconnected)
+            clearTransientChannelState(networkID: networkID)
             appendServerMessage("Connection failed: \(reason)", networkID: networkID)
         }
     }
@@ -1083,6 +1206,8 @@ final class AppModel: ObservableObject {
             routePart(raw, networkID: networkID)
         case .named("QUIT"):
             routeQuit(raw, networkID: networkID)
+        case .named("KICK"):
+            routeKick(raw, networkID: networkID)
         case .named("NICK"):
             routeNickChange(raw, networkID: networkID)
         case .named("MODE"):
@@ -1101,6 +1226,8 @@ final class AppModel: ObservableObject {
             routeBatch(raw, networkID: networkID)
         case .named("ERROR"):
             appendServerMessage(raw.trailing ?? raw.parameters.joined(separator: " "), networkID: networkID)
+        case .named("FAIL"), .named("WARN"), .named("NOTE"):
+            appendServerMessage(standardReplyLine(from: raw), networkID: networkID)
         case .named("CAP"):
             appendServerMessage(capabilityLine(from: raw), networkID: networkID)
         case .numeric:
@@ -1112,6 +1239,9 @@ final class AppModel: ObservableObject {
 
     private func routeNumeric(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
         switch raw.command {
+        case .numeric(5):
+            updateISupport(from: raw, networkID: networkID)
+            appendServerMessage(serverLine(from: raw), networkID: networkID)
         case .numeric(432), .numeric(433), .numeric(436), .numeric(437):
             let network = networks.first { $0.id == networkID }
             let attemptedNick = raw.parameters.dropFirst().first ?? network?.serverConfiguration?.nickname ?? "unknown"
@@ -1159,6 +1289,10 @@ final class AppModel: ObservableObject {
         }
 
         let sender = raw.prefix?.nick ?? raw.prefix?.rawValue ?? "server"
+        if let ctcp = IRCCTCPMessage.parse(raw.trailing ?? ""), ctcp.command != "ACTION" {
+            routeCTCP(ctcp, raw: raw, sender: sender, target: target, networkID: networkID)
+            return
+        }
         let body = displayBody(raw.trailing ?? "", kind: kind)
         let message = IRCMessage(
             kind: kind,
@@ -1171,12 +1305,62 @@ final class AppModel: ObservableObject {
             label: raw.tags["label"] ?? nil
         )
 
-        if isChannelName(target) {
+        if isChannelName(target, networkID: networkID) {
             ensureBuffer(named: target, kind: .channel, networkID: networkID)
             appendMessage(message, networkID: networkID, bufferName: target)
         } else {
             ensureBuffer(named: sender, kind: .query, networkID: networkID)
             appendMessage(message, networkID: networkID, bufferName: sender)
+        }
+    }
+
+    private func routeCTCP(
+        _ ctcp: IRCCTCPMessage,
+        raw: RawIRCMessage,
+        sender: String,
+        target: String,
+        networkID: IRCNetwork.ID
+    ) {
+        let isReply = raw.command == .named("NOTICE")
+        let detail = [ctcp.command, ctcp.parameters].compactMap { $0 }.joined(separator: " ")
+        let bufferName = isChannelName(target, networkID: networkID) ? target : sender
+        appendMessage(
+            IRCMessage(
+                kind: .notice,
+                sender: "CTCP",
+                body: "\(isReply ? "Reply from" : "Request from") \(sender): \(detail)",
+                timestamp: timestamp(from: raw) ?? Date()
+            ),
+            networkID: networkID,
+            bufferName: bufferName
+        )
+
+        guard !isReply, let session = sessions[networkID] else {
+            return
+        }
+
+        let reply: String?
+        switch ctcp.command {
+        case "PING":
+            reply = ctcp.parameters
+        case "VERSION":
+            reply = "Flume 0.1 (macOS/iPadOS)"
+        case "TIME":
+            reply = Date.now.formatted(date: .complete, time: .complete)
+        case "CLIENTINFO":
+            reply = "ACTION CLIENTINFO PING TIME VERSION"
+        default:
+            return
+        }
+
+        Task { [session] in
+            try? await session.sendQueued(
+                RawIRCMessage(
+                    command: IRCCommand("NOTICE"),
+                    parameters: [sender],
+                    trailing: IRCCTCPMessage(command: ctcp.command, parameters: reply).encoded
+                )
+            )
         }
     }
 
@@ -1189,6 +1373,9 @@ final class AppModel: ObservableObject {
         }
 
         ensureChannel(named: channelName, networkID: networkID)
+        if isOwnNickname(nick, networkID: networkID) {
+            updateJoinedState(channelName: channelName, isJoined: true, networkID: networkID)
+        }
         let account = normalizedAccount(raw.parameters.dropFirst().first)
         let realName = raw.parameters.dropFirst(2).first
         upsertMember(
@@ -1203,7 +1390,7 @@ final class AppModel: ObservableObject {
             channelName: channelName,
             networkID: networkID
         )
-        appendMessage(IRCMessage(kind: .serverNotice, sender: "join", body: "\(nick) joined \(channelName)", timestamp: timestamp(from: raw) ?? Date()), networkID: networkID, bufferName: channelName)
+        appendMessage(IRCMessage(kind: .join, sender: nick, body: "\(nick) joined \(channelName)", timestamp: timestamp(from: raw) ?? Date()), networkID: networkID, bufferName: channelName)
     }
 
     private func routePart(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
@@ -1215,8 +1402,11 @@ final class AppModel: ObservableObject {
         }
 
         removeMember(nick: nick, channelName: channelName, networkID: networkID)
+        if isOwnNickname(nick, networkID: networkID) {
+            updateJoinedState(channelName: channelName, isJoined: false, networkID: networkID)
+        }
         let reason = raw.trailing.map { " (\($0))" } ?? ""
-        appendMessage(IRCMessage(kind: .serverNotice, sender: "part", body: "\(nick) left \(channelName)\(reason)", timestamp: timestamp(from: raw) ?? Date()), networkID: networkID, bufferName: channelName)
+        appendMessage(IRCMessage(kind: .part, sender: nick, body: "\(nick) left \(channelName)\(reason)", timestamp: timestamp(from: raw) ?? Date()), networkID: networkID, bufferName: channelName)
     }
 
     private func routeQuit(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
@@ -1227,8 +1417,29 @@ final class AppModel: ObservableObject {
 
         let reason = raw.trailing.map { " (\($0))" } ?? ""
         for channelName in removeMemberFromAllChannels(nick: nick, networkID: networkID) {
-            appendMessage(IRCMessage(kind: .serverNotice, sender: "quit", body: "\(nick) quit\(reason)", timestamp: timestamp(from: raw) ?? Date()), networkID: networkID, bufferName: channelName)
+            appendMessage(IRCMessage(kind: .quit, sender: nick, body: "\(nick) quit\(reason)", timestamp: timestamp(from: raw) ?? Date()), networkID: networkID, bufferName: channelName)
         }
+    }
+
+    private func routeKick(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
+        guard raw.parameters.count >= 2 else {
+            appendServerMessage(serverLine(from: raw), networkID: networkID)
+            return
+        }
+
+        let channelName = raw.parameters[0]
+        let target = raw.parameters[1]
+        let kicker = raw.prefix?.nick ?? raw.prefix?.rawValue ?? "server"
+        removeMember(nick: target, channelName: channelName, networkID: networkID)
+        if isOwnNickname(target, networkID: networkID) {
+            updateJoinedState(channelName: channelName, isJoined: false, networkID: networkID)
+        }
+        let reason = raw.trailing.map { " (\($0))" } ?? ""
+        appendMessage(
+            IRCMessage(kind: .serverNotice, sender: "kick", body: "\(target) was kicked by \(kicker)\(reason)", timestamp: timestamp(from: raw) ?? Date()),
+            networkID: networkID,
+            bufferName: channelName
+        )
     }
 
     private func routeNickChange(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
@@ -1249,7 +1460,9 @@ final class AppModel: ObservableObject {
     }
 
     private func routeMode(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
-        guard let channelName = raw.parameters.first, isChannelName(channelName), raw.parameters.count >= 3 else {
+        guard let channelName = raw.parameters.first,
+              isChannelName(channelName, networkID: networkID),
+              raw.parameters.count >= 3 else {
             appendServerMessage(serverLine(from: raw), networkID: networkID)
             return
         }
@@ -1464,7 +1677,12 @@ final class AppModel: ObservableObject {
 
     private func appendMessage(_ message: IRCMessage, networkID: IRCNetwork.ID, bufferID: IRCBuffer.ID?) {
         let event = IRCEvent.message(message)
-        let decision = eventPipeline.evaluate(event, scripts: scripts)
+        let decision = eventPipeline.evaluate(
+            event,
+            scripts: scripts,
+            networkID: networkID,
+            bufferID: bufferID
+        )
         for line in decision.consoleLines {
             appendScriptConsoleLine(line, networkID: networkID)
         }
@@ -1704,6 +1922,25 @@ final class AppModel: ObservableObject {
         value.hasPrefix("#") || value.hasPrefix("&") || value.hasPrefix("+") || value.hasPrefix("!")
     }
 
+    private func isChannelName(_ value: String, networkID: IRCNetwork.ID) -> Bool {
+        guard let first = value.first,
+              let network = networks.first(where: { $0.id == networkID }) else {
+            return isChannelName(value)
+        }
+        return network.serverFeatures.channelTypes.contains(first)
+    }
+
+    private func clearTransientChannelState(networkID: IRCNetwork.ID) {
+        guard let networkIndex = networks.firstIndex(where: { $0.id == networkID }) else {
+            return
+        }
+        for bufferIndex in networks[networkIndex].buffers.indices
+        where networks[networkIndex].buffers[bufferIndex].kind == .channel {
+            networks[networkIndex].buffers[bufferIndex].isJoined = false
+            networks[networkIndex].buffers[bufferIndex].members = []
+        }
+    }
+
     private func normalizedChannelName(_ value: String) -> String {
         isChannelName(value) ? value : "#\(value)"
     }
@@ -1722,6 +1959,19 @@ final class AppModel: ObservableObject {
         }
 
         return buffer.name
+    }
+
+    private func banMask(for nick: String) -> String {
+        guard let member = selectedMembers.first(where: {
+            $0.nick.caseInsensitiveCompare(nick) == .orderedSame
+        }) else {
+            return "\(nick)!*@*"
+        }
+
+        if let host = member.host, !host.isEmpty {
+            return "*!*@\(host)"
+        }
+        return "\(member.nick)!*@*"
     }
 
     private func topicDisplay(_ topic: String) -> String {
@@ -1779,6 +2029,16 @@ final class AppModel: ObservableObject {
         return ["[\(raw.command.rawValue)]", source, params, trailing]
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+    }
+
+    private func standardReplyLine(from raw: RawIRCMessage) -> String {
+        let command = raw.parameters.first ?? "*"
+        let code = raw.parameters.dropFirst().first ?? "UNKNOWN"
+        let context = raw.parameters.dropFirst(2).joined(separator: " ")
+        let description = raw.trailing ?? ""
+        return [raw.command.rawValue, command, code, context, description]
+            .filter { !$0.isEmpty }
+            .joined(separator: " — ")
     }
 
     private func capabilityLine(from raw: RawIRCMessage) -> String {
@@ -1863,6 +2123,39 @@ final class AppModel: ObservableObject {
         networks[networkIndex].buffers[bufferIndex].topic = topic
     }
 
+    private func updateISupport(from raw: RawIRCMessage, networkID: IRCNetwork.ID) {
+        guard let networkIndex = networks.firstIndex(where: { $0.id == networkID }) else {
+            return
+        }
+        networks[networkIndex].serverFeatures.applyISupport(parameters: raw.parameters.dropFirst())
+    }
+
+    private func updateJoinedState(channelName: String, isJoined: Bool, networkID: IRCNetwork.ID) {
+        guard
+            let networkIndex = networks.firstIndex(where: { $0.id == networkID }),
+            let bufferIndex = networks[networkIndex].buffers.firstIndex(where: {
+                networks[networkIndex].serverFeatures.caseMapping.fold($0.name)
+                    == networks[networkIndex].serverFeatures.caseMapping.fold(channelName)
+            })
+        else {
+            return
+        }
+
+        networks[networkIndex].buffers[bufferIndex].isJoined = isJoined
+        if !isJoined {
+            networks[networkIndex].buffers[bufferIndex].members.removeAll()
+        }
+    }
+
+    private func isOwnNickname(_ nick: String, networkID: IRCNetwork.ID) -> Bool {
+        guard let network = networks.first(where: { $0.id == networkID }),
+              let ownNickname = network.serverConfiguration?.nickname else {
+            return false
+        }
+        return network.serverFeatures.caseMapping.fold(nick)
+            == network.serverFeatures.caseMapping.fold(ownNickname)
+    }
+
     private func updateNames(from raw: RawIRCMessage, networkID: IRCNetwork.ID) {
         guard raw.parameters.count >= 3, let names = raw.trailing else {
             appendServerMessage(serverLine(from: raw), networkID: networkID)
@@ -1878,10 +2171,11 @@ final class AppModel: ObservableObject {
             return
         }
 
-        let parsedMembers = IRCNamesParser().parse(names)
-        var mergedMembers = Dictionary(uniqueKeysWithValues: networks[networkIndex].buffers[bufferIndex].members.map { ($0.nick.lowercased(), $0) })
+        let features = networks[networkIndex].serverFeatures
+        let parsedMembers = IRCNamesParser(prefixModes: features.prefixModeMap()).parse(names)
+        var mergedMembers = Dictionary(uniqueKeysWithValues: networks[networkIndex].buffers[bufferIndex].members.map { (features.caseMapping.fold($0.nick), $0) })
         for member in parsedMembers {
-            mergedMembers[member.nick.lowercased()] = member
+            mergedMembers[features.caseMapping.fold(member.nick)] = member
         }
 
         networks[networkIndex].buffers[bufferIndex].members = sortedMembers(Array(mergedMembers.values))
@@ -1998,6 +2292,7 @@ final class AppModel: ObservableObject {
         }
 
         var adding = true
+        let features = networks.first(where: { $0.id == networkID })?.serverFeatures ?? IRCServerFeatures()
         var nickArguments = Array(modeParameters.dropFirst())
         for modeCharacter in modes {
             switch modeCharacter {
@@ -2006,7 +2301,7 @@ final class AppModel: ObservableObject {
             case "-":
                 adding = false
             default:
-                guard let mode = MemberMode(mode: modeCharacter), !nickArguments.isEmpty else {
+                guard let mode = features.memberMode(forMode: modeCharacter), !nickArguments.isEmpty else {
                     continue
                 }
 

@@ -28,6 +28,7 @@ public enum IRCCapabilityName {
     public static let sasl = "sasl"
     public static let serverTime = "server-time"
     public static let setname = "setname"
+    public static let standardReplies = "standard-replies"
     public static let userhostInNames = "userhost-in-names"
 }
 
@@ -63,9 +64,11 @@ public struct IRCCapabilityProfile: Codable, Hashable, Sendable {
         IRCCapabilityName.userhostInNames,
         IRCCapabilityName.capNotify,
         IRCCapabilityName.batch,
-        IRCCapabilityName.labeledResponse,
-        IRCCapabilityName.setname
+        IRCCapabilityName.setname,
+        IRCCapabilityName.standardReplies
     ]
+
+    public static let supported: Set<String> = Set(modernDefaults + [IRCCapabilityName.sasl])
 
     public mutating func updateAvailable(_ capabilities: [IRCCapability]) {
         var merged = Dictionary(uniqueKeysWithValues: available.map { ($0.name, $0) })
@@ -110,5 +113,9 @@ public struct IRCCapabilityProfile: Codable, Hashable, Sendable {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .filter { !$0.isEmpty }
             .filter { seen.insert($0).inserted }
+    }
+
+    public static func supportedNames(from names: [String]) -> [String] {
+        normalized(names).filter { supported.contains($0) }
     }
 }

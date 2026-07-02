@@ -169,6 +169,7 @@ private struct HeaderButton: View {
 }
 
 private struct MessageRow: View {
+    @EnvironmentObject private var model: AppModel
     var message: IRCMessage
 
     var body: some View {
@@ -208,6 +209,11 @@ private struct MessageRow: View {
         .padding(.vertical, 5)
         .padding(.horizontal, 8)
         .background(rowBackground, in: RoundedRectangle(cornerRadius: 6))
+        .contextMenu {
+            if message.kind != .serverNotice {
+                NickActionsMenu(nick: message.sender)
+            }
+        }
     }
 
     private var prefix: String {

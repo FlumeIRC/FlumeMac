@@ -14,6 +14,9 @@ public enum IRCEvent: Hashable, Sendable {
             case .serverNotice: .serverNotice
             case .invite: .invite
             case .action: .action
+            case .join: .join
+            case .part: .part
+            case .quit: .quit
             }
         case .invite:
             .invite
@@ -40,6 +43,23 @@ public enum ScriptEventKind: String, CaseIterable, Codable, Hashable, Sendable {
     case serverNotice
     case invite
     case action
+    case join
+    case part
+    case quit
+}
+
+public enum ScriptScope: Codable, Hashable, Sendable {
+    case global
+    case channel(networkID: UUID, bufferID: UUID)
+
+    public func matches(networkID: UUID?, bufferID: UUID?) -> Bool {
+        switch self {
+        case .global:
+            true
+        case .channel(let expectedNetworkID, let expectedBufferID):
+            networkID == expectedNetworkID && bufferID == expectedBufferID
+        }
+    }
 }
 
 public struct ScriptDefinition: Identifiable, Codable, Hashable, Sendable {
@@ -49,6 +69,7 @@ public struct ScriptDefinition: Identifiable, Codable, Hashable, Sendable {
     public var subscribedEvents: Set<ScriptEventKind>
     public var rules: [ScriptRule]
     public var source: String
+    public var scope: ScriptScope
 
     public init(
         id: UUID = UUID(),
@@ -56,7 +77,8 @@ public struct ScriptDefinition: Identifiable, Codable, Hashable, Sendable {
         isEnabled: Bool,
         subscribedEvents: Set<ScriptEventKind>,
         rules: [ScriptRule],
-        source: String
+        source: String,
+        scope: ScriptScope = .global
     ) {
         self.id = id
         self.name = name
@@ -64,6 +86,28 @@ public struct ScriptDefinition: Identifiable, Codable, Hashable, Sendable {
         self.subscribedEvents = subscribedEvents
         self.rules = rules
         self.source = source
+        self.scope = scope
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case isEnabled
+        case subscribedEvents
+        case rules
+        case source
+        case scope
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        isEnabled = try container.decode(Bool.self, forKey: .isEnabled)
+        subscribedEvents = try container.decode(Set<ScriptEventKind>.self, forKey: .subscribedEvents)
+        rules = try container.decode([ScriptRule].self, forKey: .rules)
+        source = try container.decode(String.self, forKey: .source)
+        scope = try container.decodeIfPresent(ScriptScope.self, forKey: .scope) ?? .global
     }
 }
 
@@ -139,14 +183,28 @@ public struct ScriptPipelineDecision: Hashable, Sendable {
 public struct ScriptEventPipeline: Sendable {
     public init() {}
 
-    public func shouldDisplay(_ event: IRCEvent, scripts: [ScriptDefinition]) -> Bool {
-        evaluate(event, scripts: scripts).shouldDisplay
+    public func shouldDisplay(
+        _ event: IRCEvent,
+        scripts: [ScriptDefinition],
+        networkID: UUID? = nil,
+        bufferID: UUID? = nil
+    ) -> Bool {
+        evaluate(event, scripts: scripts, networkID: networkID, bufferID: bufferID).shouldDisplay
     }
 
-    public func evaluate(_ event: IRCEvent, scripts: [ScriptDefinition]) -> ScriptPipelineDecision {
+    public func evaluate(
+        _ event: IRCEvent,
+        scripts: [ScriptDefinition],
+        networkID: UUID? = nil,
+        bufferID: UUID? = nil
+    ) -> ScriptPipelineDecision {
         var decision = ScriptPipelineDecision()
 
-        for script in scripts where script.isEnabled && script.subscribedEvents.contains(event.kind) {
+        for script in scripts where
+            script.isEnabled
+            && script.scope.matches(networkID: networkID, bufferID: bufferID)
+            && script.subscribedEvents.contains(event.kind)
+        {
             for rule in script.rules where rule.match.matches(event) {
                 switch rule.action {
                 case .drop:
