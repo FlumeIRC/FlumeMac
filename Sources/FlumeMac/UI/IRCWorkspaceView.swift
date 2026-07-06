@@ -34,6 +34,7 @@ private struct FlexibleWorkspaceView: View {
     @Environment(\.flumeTheme) private var theme
     @State private var showsAutoHiddenNetworkPane = false
     @State private var networkPaneDismissTask: Task<Void, Never>?
+    @State private var isHoveringRevealArea = false
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -68,7 +69,7 @@ private struct FlexibleWorkspaceView: View {
                 }
             }
 
-            if usesAutoHideNetworkPane {
+            if shouldShowEdgeRecoveryControl {
                 autoHideRevealArea
 
                 if showsAutoHiddenNetworkPane {
@@ -107,6 +108,11 @@ private struct FlexibleWorkspaceView: View {
         model.workspaceLayout.networkPaneMode == .autoHide
     }
 
+    private var shouldShowEdgeRecoveryControl: Bool {
+        model.workspaceLayout.presentation != .focus
+            && model.workspaceLayout.networkPaneMode != .visible
+    }
+
     private var networkPane: some View {
         HStack(spacing: 0) {
             NetworkSidebar()
@@ -118,24 +124,59 @@ private struct FlexibleWorkspaceView: View {
     }
 
     private var autoHideRevealArea: some View {
-        Rectangle()
-            .fill(.clear)
-            .frame(width: 8)
-            .contentShape(Rectangle())
-            .zIndex(3)
-            .onHover { isInside in
+        ZStack(alignment: .leading) {
+            Rectangle()
+                .fill(.clear)
+                .frame(width: 28)
+                .contentShape(Rectangle())
+
+            Button {
+                revealOrRestoreNetworkPane()
+            } label: {
+                Image(systemName: model.workspaceLayout.networkPaneMode == .autoHide ? "sidebar.left" : "sidebar.left")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                    .frame(width: 24, height: 52)
+                    .background(
+                        Capsule()
+                            .fill(theme.sidebarTint.opacity(isHoveringRevealArea ? 0.82 : 0.58))
+                            .overlay {
+                                Capsule()
+                                    .stroke(theme.accent.opacity(isHoveringRevealArea ? 0.45 : 0.22), lineWidth: 1)
+                            }
+                    )
+                    .shadow(color: .black.opacity(0.22), radius: 8, x: 2, y: 0)
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 3)
+            .opacity(isHoveringRevealArea || model.workspaceLayout.networkPaneMode == .hidden ? 1 : 0.72)
+        }
+        .frame(width: 32)
+        .frame(maxHeight: .infinity, alignment: .leading)
+        .zIndex(3)
+        .onHover { isInside in
+            isHoveringRevealArea = isInside
+            if usesAutoHideNetworkPane {
                 if isInside {
                     revealAutoHiddenNetworkPane()
                 } else {
                     scheduleNetworkPaneDismissal()
                 }
             }
-            .onTapGesture {
-                revealAutoHiddenNetworkPane()
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Show Network Pane")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private func revealOrRestoreNetworkPane() {
+        if usesAutoHideNetworkPane {
+            revealAutoHiddenNetworkPane()
+        } else {
+            withAnimation(.easeOut(duration: 0.18)) {
+                model.workspaceLayout.networkPaneMode = .visible
             }
-            .accessibilityElement()
-            .accessibilityLabel("Show Network Pane")
-            .accessibilityAddTraits(.isButton)
+        }
     }
 
     private func revealAutoHiddenNetworkPane() {

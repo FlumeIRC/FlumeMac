@@ -18,16 +18,30 @@ struct ChannelSidebar: View {
                 Spacer()
                 HStack(spacing: 8) {
                     if shouldOfferNetworkPaneRestore {
-                        Button {
-                            showNetworkPane()
+                        Menu {
+                            Button("Show Network Pane") {
+                                showNetworkPane()
+                            }
+
+                            Button("Auto-Hide Network Pane") {
+                                model.workspaceLayout.networkPaneMode = .autoHide
+                                if model.workspaceLayout.presentation == .focus {
+                                    model.workspaceLayout.presentation = .expanded
+                                }
+                            }
+
+                            Divider()
+
+                            Button("Reset Layout") {
+                                model.resetWorkspaceLayout()
+                            }
                         } label: {
-                            Label("Networks", systemImage: "sidebar.left")
-                                .font(.system(size: 11, weight: .medium))
+                            Image(systemName: "sidebar.left")
+                                .frame(width: 24, height: 24)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .menuStyle(.borderlessButton)
                         .accessibilityLabel("Show Network Pane")
-                        .help("Show network pane")
+                        .help("Network pane")
                     }
 
                     Button {
