@@ -30,7 +30,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FlumeKitTests",
-            dependencies: ["FlumeKit"],
+            dependencies: ["FlumeKit", "FlumeMac"],
             path: "Tests/FlumeKitTests"
         )
     ]

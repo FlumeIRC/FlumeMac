@@ -1,5 +1,4 @@
 import Foundation
-import Network
 
 public struct IRCServerConfiguration: Codable, Equatable, Hashable, Sendable {
     public var host: String
@@ -149,6 +148,8 @@ public enum IRCSessionError: Error, Equatable {
     case encodingFailed
 }
 
+public typealias IRCReconnectDelayProvider = @Sendable (_ attempt: Int) -> Double
+
 public actor IRCSession {
     public nonisolated let events: AsyncStream<IRCSessionEvent>
 
@@ -156,8 +157,10 @@ public actor IRCSession {
     private let parser: IRCParser
     private let queue: DispatchQueue
     private let eventContinuation: AsyncStream<IRCSessionEvent>.Continuation
+    private let transportFactory: IRCConnectionTransportFactory
+    private let reconnectDelayProvider: IRCReconnectDelayProvider
 
-    private var connection: NWConnection?
+    private var connection: (any IRCConnectionTransport)?
     private var state: IRCSessionState = .idle
     private var inboundBuffer = Data()
     private var reconnectAttempt = 0
@@ -171,9 +174,16 @@ public actor IRCSession {
     private var queuedLines: [String] = []
     private var outboundDrainTask: Task<Void, Never>?
 
-    public init(configuration: IRCServerConfiguration, parser: IRCParser = IRCParser()) {
+    public init(
+        configuration: IRCServerConfiguration,
+        parser: IRCParser = IRCParser(),
+        transportFactory: @escaping IRCConnectionTransportFactory = { try NetworkIRCConnectionTransport(configuration: $0) },
+        reconnectDelayProvider: @escaping IRCReconnectDelayProvider = { min(pow(2.0, Double($0)), 30.0) }
+    ) {
         self.configuration = configuration
         self.parser = parser
+        self.transportFactory = transportFactory
+        self.reconnectDelayProvider = reconnectDelayProvider
         capabilityProfile = IRCCapabilityProfile(requested: configuration.requestedCapabilities)
         queue = DispatchQueue(label: "app.flume.irc-session.\(configuration.host)")
 
@@ -192,9 +202,6 @@ public actor IRCSession {
         guard connection == nil else {
             throw IRCSessionError.alreadyConnected
         }
-        guard let nwPort = NWEndpoint.Port(rawValue: configuration.port) else {
-            throw IRCSessionError.invalidPort
-        }
 
         shouldReconnect = true
         reconnectTask?.cancel()
@@ -211,23 +218,19 @@ public actor IRCSession {
         eventContinuation.yield(.capabilitiesUpdated(capabilityProfile))
         transition(to: .connecting)
 
-        let parameters: NWParameters = configuration.useTLS ? .tls : .tcp
-        let nwConnection = NWConnection(
-            host: NWEndpoint.Host(configuration.host),
-            port: nwPort,
-            using: parameters
-        )
-        connection = nwConnection
+        let transport = try transportFactory(configuration)
+        connection = transport
 
-        nwConnection.stateUpdateHandler = { [weak self] newState in
+        transport.stateUpdateHandler = { [weak self, weak transport] newState in
+            guard let transport else { return }
             guard let self else { return }
             Task {
-                await self.handleConnectionState(newState, connection: nwConnection)
+                await self.handleConnectionState(newState, connection: transport)
             }
         }
 
-        receive(on: nwConnection)
-        nwConnection.start(queue: queue)
+        receive(on: transport)
+        transport.start(queue: queue)
     }
 
     public func disconnect() {
@@ -273,12 +276,12 @@ public actor IRCSession {
         }
 
         eventContinuation.yield(.outbound(terminatedLine.trimmingCharacters(in: CharacterSet(charactersIn: "\r\n"))))
-        connection.send(content: data, completion: .contentProcessed { [weak self] error in
+        connection.send(content: data) { [weak self] error in
             guard let self, let error else { return }
             Task {
-                await self.fail(error.localizedDescription)
+                await self.fail(error)
             }
-        })
+        }
     }
 
     public func sendQueued(_ message: RawIRCMessage) throws {
@@ -311,8 +314,8 @@ public actor IRCSession {
         outboundDrainTask = nil
     }
 
-    private func handleConnectionState(_ newState: NWConnection.State, connection sourceConnection: NWConnection) {
-        guard connection === sourceConnection else {
+    private func handleConnectionState(_ newState: IRCConnectionTransportState, connection sourceConnection: any IRCConnectionTransport) {
+        guard isCurrentConnection(sourceConnection) else {
             return
         }
 
@@ -322,18 +325,14 @@ public actor IRCSession {
             reconnectTask = nil
             transition(to: .connected)
             register()
-        case .failed(let error):
-            fail(error.localizedDescription)
+        case .failed(let reason):
+            fail(reason)
             scheduleReconnect()
         case .cancelled:
             connection = nil
             transition(to: .disconnected)
-        case .waiting(let error):
-            transition(to: .failed(error.localizedDescription))
-        case .preparing, .setup:
-            break
-        @unknown default:
-            break
+        case .waiting(let reason):
+            transition(to: .failed(reason))
         }
     }
 
@@ -356,9 +355,10 @@ public actor IRCSession {
         }
     }
 
-    private func receive(on connection: NWConnection) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, isComplete, error in
+    private func receive(on connection: any IRCConnectionTransport) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self, weak connection] data, isComplete, error in
             guard let self else { return }
+            guard let connection else { return }
 
             Task {
                 await self.handleReceive(data: data, isComplete: isComplete, error: error, connection: connection)
@@ -366,8 +366,8 @@ public actor IRCSession {
         }
     }
 
-    private func handleReceive(data: Data?, isComplete: Bool, error: NWError?, connection: NWConnection) {
-        guard self.connection === connection else {
+    private func handleReceive(data: Data?, isComplete: Bool, error: String?, connection: any IRCConnectionTransport) {
+        guard isCurrentConnection(connection) else {
             return
         }
 
@@ -377,7 +377,7 @@ public actor IRCSession {
         }
 
         if let error {
-            fail(error.localizedDescription)
+            fail(error)
             scheduleReconnect()
             return
         }
@@ -389,6 +389,13 @@ public actor IRCSession {
         }
 
         receive(on: connection)
+    }
+
+    private func isCurrentConnection(_ sourceConnection: any IRCConnectionTransport) -> Bool {
+        guard let connection else {
+            return false
+        }
+        return (connection as AnyObject) === (sourceConnection as AnyObject)
     }
 
     private func drainInboundBuffer() {
@@ -434,7 +441,9 @@ public actor IRCSession {
         case .numeric(903):
             isAuthenticatingWithSASL = false
             sendCapEndIfReady()
-        case .numeric(904), .numeric(905), .numeric(906), .numeric(907):
+        case .numeric(904), .numeric(905), .numeric(906):
+            handleSASLAuthenticationFailure(message.trailing ?? "SASL authentication failed")
+        case .numeric(907):
             isAuthenticatingWithSASL = false
             sendCapEndIfReady()
         default:
@@ -537,7 +546,7 @@ public actor IRCSession {
         eventContinuation.yield(.capabilitiesUpdated(capabilityProfile))
 
         reconnectAttempt += 1
-        let delay = min(pow(2.0, Double(reconnectAttempt)), 30.0)
+        let delay = reconnectDelayProvider(reconnectAttempt)
         transition(to: .waitingToReconnect(seconds: delay))
 
         reconnectTask = Task {
@@ -581,6 +590,18 @@ public actor IRCSession {
         for chunk in IRCSASL.authenticateChunks(for: payload) {
             try? sendCommand("AUTHENTICATE", parameters: [chunk])
         }
+    }
+
+    private func handleSASLAuthenticationFailure(_ reason: String) {
+        isAuthenticatingWithSASL = false
+        shouldReconnect = false
+        pendingCapabilities.removeAll()
+        queuedLines.removeAll()
+        outboundDrainTask?.cancel()
+        outboundDrainTask = nil
+        fail(reason)
+        connection?.cancel()
+        connection = nil
     }
 
     private func sendCapEndIfReady() {

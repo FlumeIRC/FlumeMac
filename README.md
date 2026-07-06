@@ -42,7 +42,9 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - RFC 8265 case-mapped usernames
   - RFC 8265 opaque strings
 - Swift Testing coverage for scoped filters, PRECIS preparation, IRCv3 negotiation,
-  ISUPPORT parsing, CTCP, SASL chunking, and Unicode-safe IRC line splitting.
+  transport-level session registration/reconnect behavior, app-model routing/state
+  updates, ISUPPORT parsing, CTCP, SASL chunking/failure handling, and Unicode-safe
+  IRC line splitting.
 - IRC line parser with support for:
   - IRCv3 tags
   - prefixes
@@ -67,12 +69,14 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - `userhost-in-names`
 - `IRCSession` actor using `Network.framework` for:
   - TLS or plain TCP connection setup
+  - injectable connection transport for deterministic protocol tests
   - inbound byte buffering into IRC lines
   - parsed async event stream
   - outbound command serialization
   - registration handshake with CAP ACK/NAK-aware capability negotiation
   - CAP 302 multi-line capability discovery and capability gating
   - SASL PLAIN payload chunking
+  - terminal failure on SASL credential errors instead of unauthenticated continuation
   - PING/PONG keepalive handling
   - reconnect backoff with single reconnect-task ownership
   - ordered, rate-limited outbound chat queue
@@ -85,6 +89,7 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - clearer nickname-error and CAP negotiation status messages
   - CASEMAPPING, CHANTYPES, PREFIX, and CHANMODES handling from ISUPPORT
   - JOIN, PART, QUIT, KICK, NICK, NAMES, and member-mode state updates
+  - deterministic routing coverage for multi-network isolation and channel membership edge cases
   - CTCP request/reply display and common automatic replies
   - Unicode-safe 512-byte message splitting
 - Native command palette:
@@ -153,8 +158,9 @@ The app should split into four main layers:
 
 ## Next Steps
 
-1. Add deterministic transport-level tests for registration, reconnect timing, and complete state routing.
-2. Refine the adaptive iPad layout and scene restoration for detached buffer windows.
-3. Refine the hidden/auto-hidden network-pane recovery control so it fits the channel header without looking visually out of place.
-4. Replace the placeholder script runtime with JavaScriptCore execution and a small permission model.
-5. Add persistence controls for clearing scrollback and exporting/importing workspace state.
+1. Add live smoke testing notes/matrix for Libera, OFTC, and an Ergo test server.
+2. Extend routing coverage for topic metadata, account/away/chghost/setname, WHOIS numerics, batches, and CTCP replies.
+3. Refine the adaptive iPad layout and scene restoration for detached buffer windows.
+4. Refine the hidden/auto-hidden network-pane recovery control so it fits the channel header without looking visually out of place.
+5. Replace the placeholder script runtime with JavaScriptCore execution and a small permission model.
+6. Add persistence controls for clearing scrollback and exporting/importing workspace state.

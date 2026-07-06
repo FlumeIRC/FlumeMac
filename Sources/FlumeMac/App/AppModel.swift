@@ -39,28 +39,65 @@ final class AppModel: ObservableObject {
     private var sessionTasks: [IRCNetwork.ID: Task<Void, Never>] = [:]
     private var activeBatches: [IRCNetwork.ID: [String: IRCBatchReference]] = [:]
     private var didFinishInitializing = false
+    private var isWorkspacePersistenceEnabled = true
 
-    init() {
-        let storedSnapshot = try? workspaceStore.load()
+    convenience init() {
+        let storedSnapshot = try? LocalWorkspaceStore().load()
         let initialNetworks = storedSnapshot?.networks ?? IRCNetwork.sampleData
         let initialTheme = FlumeTheme.presets[0]
 
-        networks = initialNetworks
-        selection = storedSnapshot?.selection ?? BufferSelection(
-            networkID: initialNetworks[0].id,
-            bufferID: initialNetworks[0].buffers.first?.id
+        self.init(
+            networks: initialNetworks,
+            selection: storedSnapshot?.selection ?? BufferSelection(
+                networkID: initialNetworks[0].id,
+                bufferID: initialNetworks[0].buffers.first?.id
+            ),
+            selectedThemeID: storedSnapshot?.selectedThemeID ?? initialTheme.id,
+            customThemes: storedSnapshot?.customThemes ?? [],
+            scripts: storedSnapshot?.scripts ?? ScriptDefinition.sampleScripts,
+            hooks: storedSnapshot?.hooks ?? HookDefinition.sampleHooks,
+            notificationSettings: storedSnapshot?.notificationSettings ?? NotificationSettings(),
+            commandAliases: storedSnapshot?.commandAliases ?? [:],
+            workspaceLayout: storedSnapshot?.layout ?? .default,
+            connectAutoConnectNetworks: true,
+            enableWorkspacePersistence: true
         )
-        selectedThemeID = storedSnapshot?.selectedThemeID ?? initialTheme.id
-        customThemes = storedSnapshot?.customThemes ?? []
-        scripts = storedSnapshot?.scripts ?? ScriptDefinition.sampleScripts
-        hooks = storedSnapshot?.hooks ?? HookDefinition.sampleHooks
-        notificationSettings = storedSnapshot?.notificationSettings ?? NotificationSettings()
+    }
+
+    init(
+        networks initialNetworks: [IRCNetwork],
+        selection initialSelection: BufferSelection? = nil,
+        selectedThemeID initialThemeID: FlumeTheme.ID = FlumeTheme.presets[0].id,
+        customThemes initialCustomThemes: [CustomFlumeTheme] = [],
+        scripts initialScripts: [ScriptDefinition] = [],
+        hooks initialHooks: [HookDefinition] = [],
+        notificationSettings initialNotificationSettings: NotificationSettings = NotificationSettings(),
+        commandAliases initialCommandAliases: [String: String] = [:],
+        workspaceLayout initialWorkspaceLayout: WorkspaceLayout = .default,
+        connectAutoConnectNetworks shouldConnectAutoConnectNetworks: Bool = false,
+        enableWorkspacePersistence shouldEnableWorkspacePersistence: Bool = false
+    ) {
+        let safeNetworks = initialNetworks.isEmpty ? IRCNetwork.sampleData : initialNetworks
+
+        networks = safeNetworks
+        selection = initialSelection ?? BufferSelection(
+            networkID: safeNetworks[0].id,
+            bufferID: safeNetworks[0].buffers.first?.id
+        )
+        selectedThemeID = initialThemeID
+        customThemes = initialCustomThemes
+        scripts = initialScripts
+        hooks = initialHooks
+        notificationSettings = initialNotificationSettings
         presentedSheet = nil
-        commandAliases = storedSnapshot?.commandAliases ?? [:]
-        workspaceLayout = storedSnapshot?.layout ?? .default
+        commandAliases = initialCommandAliases
+        workspaceLayout = initialWorkspaceLayout
+        isWorkspacePersistenceEnabled = shouldEnableWorkspacePersistence
         didFinishInitializing = true
         normalizeSelection()
-        connectAutoConnectNetworks()
+        if shouldConnectAutoConnectNetworks {
+            connectAutoConnectNetworks()
+        }
     }
 
     var selectedTheme: FlumeTheme {
@@ -211,6 +248,10 @@ final class AppModel: ObservableObject {
         } else if !allThemes.contains(where: { $0.id == self.selectedThemeID }) {
             self.selectedThemeID = FlumeTheme.presets[0].id
         }
+    }
+
+    func handleRawMessageForTesting(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
+        routeRawMessage(raw, networkID: networkID)
     }
 
     func requestWhois(for nick: String, networkID: IRCNetwork.ID? = nil) {
@@ -1131,7 +1172,7 @@ final class AppModel: ObservableObject {
     }
 
     private func persistWorkspace() {
-        guard didFinishInitializing else {
+        guard didFinishInitializing, isWorkspacePersistenceEnabled else {
             return
         }
 
@@ -1366,7 +1407,7 @@ final class AppModel: ObservableObject {
 
     private func routeJoin(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
         let nick = raw.prefix?.nick ?? raw.prefix?.rawValue ?? "server"
-        let channelName = raw.trailing ?? raw.parameters.first ?? ""
+        let channelName = raw.parameters.first ?? raw.trailing ?? ""
         guard !channelName.isEmpty else {
             appendServerMessage(serverLine(from: raw), networkID: networkID)
             return
@@ -1377,7 +1418,7 @@ final class AppModel: ObservableObject {
             updateJoinedState(channelName: channelName, isJoined: true, networkID: networkID)
         }
         let account = normalizedAccount(raw.parameters.dropFirst().first)
-        let realName = raw.parameters.dropFirst(2).first
+        let realName = raw.trailing ?? raw.parameters.dropFirst(2).first
         upsertMember(
             ChannelMember(
                 nick: nick,
@@ -1456,6 +1497,9 @@ final class AppModel: ObservableObject {
 
         for channelName in renameMember(oldNick: oldNick, newNick: newNick, networkID: networkID) {
             appendMessage(IRCMessage(kind: .serverNotice, sender: "nick", body: "\(oldNick) is now \(newNick)", timestamp: timestamp(from: raw) ?? Date()), networkID: networkID, bufferName: channelName)
+        }
+        if isOwnNickname(oldNick, networkID: networkID) {
+            updateOwnNickname(newNick, networkID: networkID)
         }
     }
 
@@ -2154,6 +2198,15 @@ final class AppModel: ObservableObject {
         }
         return network.serverFeatures.caseMapping.fold(nick)
             == network.serverFeatures.caseMapping.fold(ownNickname)
+    }
+
+    private func updateOwnNickname(_ nick: String, networkID: IRCNetwork.ID) {
+        guard let networkIndex = networks.firstIndex(where: { $0.id == networkID }),
+              networks[networkIndex].serverConfiguration != nil else {
+            return
+        }
+
+        networks[networkIndex].serverConfiguration?.nickname = nick
     }
 
     private func updateNames(from raw: RawIRCMessage, networkID: IRCNetwork.ID) {

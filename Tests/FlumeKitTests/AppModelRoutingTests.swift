@@ -1,0 +1,196 @@
+import Foundation
+import Testing
+import FlumeKit
+@testable import FlumeMac
+
+@MainActor
+private func makeRoutingModel() -> (model: AppModel, primaryID: IRCNetwork.ID, secondaryID: IRCNetwork.ID) {
+    let primaryID = UUID(uuidString: "00000000-0000-0000-0000-000000000101")!
+    let secondaryID = UUID(uuidString: "00000000-0000-0000-0000-000000000202")!
+
+    let primary = IRCNetwork(
+        id: primaryID,
+        name: "Primary",
+        serverAddress: "irc.primary.test",
+        serverConfiguration: IRCServerConfiguration(host: "irc.primary.test", nickname: "me"),
+        connectionState: .connected,
+        buffers: [
+            IRCBuffer(kind: .status, name: "Status", topic: "", messages: [], members: []),
+            IRCBuffer(
+                kind: .channel,
+                name: "#swift",
+                topic: "",
+                messages: [],
+                members: [
+                    ChannelMember(nick: "me", mode: .operatorUser, user: "me", host: "client.test"),
+                    ChannelMember(nick: "alice", mode: .normal, user: "alice", host: "host.test"),
+                    ChannelMember(nick: "bob", mode: .voiced, user: "bob", host: "host.test")
+                ],
+                isJoined: true
+            ),
+            IRCBuffer(
+                kind: .channel,
+                name: "#other",
+                topic: "",
+                messages: [],
+                members: [
+                    ChannelMember(nick: "alice", mode: .normal)
+                ],
+                isJoined: true
+            )
+        ]
+    )
+
+    let secondary = IRCNetwork(
+        id: secondaryID,
+        name: "Secondary",
+        serverAddress: "irc.secondary.test",
+        serverConfiguration: IRCServerConfiguration(host: "irc.secondary.test", nickname: "me"),
+        connectionState: .connected,
+        buffers: [
+            IRCBuffer(kind: .status, name: "Status", topic: "", messages: [], members: []),
+            IRCBuffer(
+                kind: .channel,
+                name: "#swift",
+                topic: "",
+                messages: [],
+                members: [
+                    ChannelMember(nick: "alice", mode: .operatorUser)
+                ],
+                isJoined: true
+            )
+        ]
+    )
+
+    let model = AppModel(
+        networks: [primary, secondary],
+        scripts: [],
+        hooks: [],
+        enableWorkspacePersistence: false
+    )
+    return (model, primaryID, secondaryID)
+}
+
+private func parseIRC(_ line: String) throws -> RawIRCMessage {
+    try IRCParser().parse(line)
+}
+
+@MainActor
+private func network(_ id: IRCNetwork.ID, in model: AppModel) throws -> IRCNetwork {
+    try #require(model.networks.first { $0.id == id })
+}
+
+private func buffer(_ name: String, in network: IRCNetwork) throws -> IRCBuffer {
+    try #require(network.buffers.first { $0.name == name })
+}
+
+private func member(_ nick: String, in buffer: IRCBuffer) throws -> ChannelMember {
+    try #require(buffer.members.first { $0.nick == nick })
+}
+
+@Test
+@MainActor
+func appModelRoutesNamesAndModeOnlyWithinTargetNetwork() throws {
+    let fixture = makeRoutingModel()
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 353 me = #swift :@me +alice bob carol"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":me!user@host MODE #swift +ov alice carol"),
+        networkID: fixture.primaryID
+    )
+
+    let primaryChannel = try buffer("#swift", in: try network(fixture.primaryID, in: fixture.model))
+    #expect(try member("me", in: primaryChannel).modes == [.operatorUser])
+    #expect(try member("alice", in: primaryChannel).modes == [.operatorUser, .voiced])
+    #expect(try member("bob", in: primaryChannel).modes == [])
+    #expect(try member("carol", in: primaryChannel).modes == [.voiced])
+
+    let secondaryChannel = try buffer("#swift", in: try network(fixture.secondaryID, in: fixture.model))
+    #expect(secondaryChannel.members.map(\.nick) == ["alice"])
+    #expect(try member("alice", in: secondaryChannel).modes == [.operatorUser])
+}
+
+@Test
+@MainActor
+func appModelRoutesExtendedJoinPartQuitAndNickAcrossOneNetwork() throws {
+    let fixture = makeRoutingModel()
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":dana!user@new.host JOIN #swift dana-account :Dana Real Name"),
+        networkID: fixture.primaryID
+    )
+    var primarySwift = try buffer("#swift", in: try network(fixture.primaryID, in: fixture.model))
+    var dana = try member("dana", in: primarySwift)
+    #expect(dana.user == "user")
+    #expect(dana.host == "new.host")
+    #expect(dana.account == "dana-account")
+    #expect(dana.realName == "Dana Real Name")
+    #expect(!fixture.model.networks.flatMap(\.buffers).contains { $0.name == "Dana Real Name" })
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice@host NICK :alice_"),
+        networkID: fixture.primaryID
+    )
+    primarySwift = try buffer("#swift", in: try network(fixture.primaryID, in: fixture.model))
+    let primaryOther = try buffer("#other", in: try network(fixture.primaryID, in: fixture.model))
+    #expect(primarySwift.members.contains { $0.nick == "alice_" })
+    #expect(primaryOther.members.contains { $0.nick == "alice_" })
+    #expect(!primarySwift.members.contains { $0.nick == "alice" })
+
+    let secondarySwift = try buffer("#swift", in: try network(fixture.secondaryID, in: fixture.model))
+    #expect(secondarySwift.members.contains { $0.nick == "alice" })
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":bob!bob@host PART #swift :bye"),
+        networkID: fixture.primaryID
+    )
+    primarySwift = try buffer("#swift", in: try network(fixture.primaryID, in: fixture.model))
+    #expect(!primarySwift.members.contains { $0.nick == "bob" })
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice_!alice@host QUIT :gone"),
+        networkID: fixture.primaryID
+    )
+    primarySwift = try buffer("#swift", in: try network(fixture.primaryID, in: fixture.model))
+    #expect(!primarySwift.members.contains { $0.nick == "alice_" })
+    let otherAfterQuit = try buffer("#other", in: try network(fixture.primaryID, in: fixture.model))
+    #expect(!otherAfterQuit.members.contains { $0.nick == "alice_" })
+    #expect(try buffer("#swift", in: try network(fixture.secondaryID, in: fixture.model)).members.contains { $0.nick == "alice" })
+
+    dana = try member("dana", in: primarySwift)
+    #expect(dana.account == "dana-account")
+}
+
+@Test
+@MainActor
+func appModelUpdatesOwnNickAndKickJoinState() throws {
+    let fixture = makeRoutingModel()
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":me!me@client.test NICK :myself"),
+        networkID: fixture.primaryID
+    )
+    #expect(try network(fixture.primaryID, in: fixture.model).serverConfiguration?.nickname == "myself")
+    #expect(try buffer("#swift", in: try network(fixture.primaryID, in: fixture.model)).members.contains { $0.nick == "myself" })
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":chanop!op@host KICK #swift myself :rules"),
+        networkID: fixture.primaryID
+    )
+
+    let kickedChannel = try buffer("#swift", in: try network(fixture.primaryID, in: fixture.model))
+    #expect(kickedChannel.isJoined == false)
+    #expect(kickedChannel.members.isEmpty)
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":myself!me@client.test JOIN #swift * :My Self"),
+        networkID: fixture.primaryID
+    )
+
+    let rejoinedChannel = try buffer("#swift", in: try network(fixture.primaryID, in: fixture.model))
+    #expect(rejoinedChannel.isJoined == true)
+    #expect(try member("myself", in: rejoinedChannel).realName == "My Self")
+}
