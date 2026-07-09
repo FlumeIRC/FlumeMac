@@ -36,6 +36,7 @@ final class AppModel: ObservableObject {
     private let eventPipeline = ScriptEventPipeline()
     private let workspaceStore = LocalWorkspaceStore()
     private let credentialStore = NetworkCredentialStore()
+    private lazy var scriptRuntime = JavaScriptCoreScriptRuntime(secretProvider: credentialStore)
     private var sessions: [IRCNetwork.ID: IRCSession] = [:]
     private var sessionTasks: [IRCNetwork.ID: Task<Void, Never>] = [:]
     private var activeBatches: [IRCNetwork.ID: [String: IRCBatchReference]] = [:]
@@ -1807,13 +1808,23 @@ final class AppModel: ObservableObject {
             networkID: networkID,
             bufferID: bufferID
         )
+        let runtimeDecision = evaluateScriptRuntime(
+            event: event,
+            networkID: networkID,
+            bufferID: bufferID,
+            message: message
+        )
         for line in decision.consoleLines {
+            appendScriptConsoleLine(line, networkID: networkID)
+        }
+        for line in runtimeDecision.consoleLines {
             appendScriptConsoleLine(line, networkID: networkID)
         }
         for hook in decision.hooks {
             executeHook(named: hook, event: event, networkID: networkID, bufferID: bufferID)
         }
-        guard decision.shouldDisplay else {
+        sendScriptRuntimeCommands(runtimeDecision.outboundCommands, networkID: networkID)
+        guard decision.shouldDisplay, runtimeDecision.shouldDisplay else {
             return
         }
 
@@ -1827,6 +1838,7 @@ final class AppModel: ObservableObject {
 
         var message = message
         message.isHighlighted = message.isHighlighted || decision.isHighlighted
+        message.isHighlighted = message.isHighlighted || !runtimeDecision.highlights.isEmpty
         let bufferKind = networks[networkIndex].buffers[channelIndex].kind
         let ownNickname = networks[networkIndex].serverConfiguration?.nickname
         message.isHighlighted = message.isHighlighted || notificationSettings.shouldHighlight(
@@ -1843,6 +1855,49 @@ final class AppModel: ObservableObject {
         if !selected {
             networks[networkIndex].buffers[channelIndex].unreadCount += 1
             networks[networkIndex].unreadCount += 1
+        }
+    }
+
+    private func evaluateScriptRuntime(
+        event: IRCEvent,
+        networkID: IRCNetwork.ID,
+        bufferID: IRCBuffer.ID?,
+        message: IRCMessage
+    ) -> ScriptRuntimeDecision {
+        guard let network = networks.first(where: { $0.id == networkID }) else {
+            return ScriptRuntimeDecision()
+        }
+        let buffer = bufferID.flatMap { id in
+            network.buffers.first { $0.id == id }
+        }
+        let scopedScripts = scripts.filter {
+            $0.scope.matches(networkID: networkID, bufferID: bufferID)
+        }
+        let context = ScriptEventContext(
+            eventKind: event.kind,
+            networkName: network.name,
+            bufferName: buffer?.name,
+            sender: message.sender,
+            body: message.body,
+            timestamp: message.timestamp
+        )
+        return scriptRuntime.evaluateSync(context, scripts: scopedScripts)
+    }
+
+    private func sendScriptRuntimeCommands(_ commands: [String], networkID: IRCNetwork.ID) {
+        guard !commands.isEmpty else {
+            return
+        }
+
+        guard let session = sessions[networkID] else {
+            appendScriptConsoleLine("Script produced \(commands.count) command(s), but the network is disconnected.", networkID: networkID)
+            return
+        }
+
+        Task { [session, commands] in
+            for command in commands {
+                try? await session.sendRaw(command)
+            }
         }
     }
 

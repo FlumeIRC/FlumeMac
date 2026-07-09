@@ -194,3 +194,46 @@ func appModelUpdatesOwnNickAndKickJoinState() throws {
     #expect(rejoinedChannel.isJoined == true)
     #expect(try member("myself", in: rejoinedChannel).realName == "My Self")
 }
+
+@Test
+@MainActor
+func appModelAppliesJavaScriptRuntimeDropHighlightAndConsoleOutput() throws {
+    let fixture = makeRoutingModel()
+    fixture.model.scripts = [
+        ScriptDefinition(
+            name: "JS Moderation",
+            isEnabled: true,
+            subscribedEvents: [.privmsg],
+            rules: [],
+            source: """
+            on("privmsg", event => {
+              console.log("saw " + event.sender)
+              if (event.text.indexOf("drop") >= 0) event.drop()
+              if (event.text.indexOf("highlight") >= 0) event.highlight()
+            })
+            """,
+            scope: .channel(
+                networkID: fixture.primaryID,
+                bufferID: try buffer("#swift", in: try network(fixture.primaryID, in: fixture.model)).id
+            )
+        )
+    ]
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice@host PRIVMSG #swift :please drop this"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice@host PRIVMSG #swift :please highlight this"),
+        networkID: fixture.primaryID
+    )
+
+    let primaryNetwork = try network(fixture.primaryID, in: fixture.model)
+    let primaryChannel = try buffer("#swift", in: primaryNetwork)
+    let status = try buffer("Status", in: primaryNetwork)
+
+    #expect(!primaryChannel.messages.contains { $0.body == "please drop this" })
+    let highlighted = try #require(primaryChannel.messages.first { $0.body == "please highlight this" })
+    #expect(highlighted.isHighlighted)
+    #expect(status.messages.contains { $0.sender == "scripts" && $0.body == "[JS Moderation] saw alice" })
+}

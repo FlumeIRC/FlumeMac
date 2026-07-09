@@ -153,3 +153,12 @@ struct NetworkCredentialStore: Sendable {
         return normalized.isEmpty ? nil : "script-secret.\(normalized)"
     }
 }
+
+extension NetworkCredentialStore: ScriptSecretProvider {
+    func secret(named name: String, for script: ScriptDefinition) -> String? {
+        guard script.allowsKeychainSecret(named: name) else {
+            return nil
+        }
+        return scriptSecret(named: name)
+    }
+}

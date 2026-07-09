@@ -49,7 +49,7 @@ public protocol ScriptRuntime: Sendable {
 }
 
 public protocol ScriptSecretProvider: Sendable {
-    func secret(named name: String, for script: ScriptDefinition) async -> String?
+    func secret(named name: String, for script: ScriptDefinition) -> String?
 }
 
 public struct PlannedJavaScriptRuntime: ScriptRuntime {
