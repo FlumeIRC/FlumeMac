@@ -125,6 +125,7 @@ struct ScriptEditorSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     ScriptDetailEditor(draft: $drafts[index], networks: model.networks)
+                    ScriptKeychainSecretEditor()
                     HookDefinitionsEditor(hooks: $hookDrafts)
                 }
                 .padding(18)
@@ -219,6 +220,16 @@ private struct ScriptDetailEditor: View {
                             Toggle(eventKind.title, isOn: eventBinding(eventKind))
                         }
                     }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel("Keychain Access")
+                    TextField("Allowed secrets, comma-separated", text: $draft.allowedKeychainSecretsText, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(1...3)
+                    Text("Scripts can only read named script secrets listed here. IRC server and SASL passwords are not exposed automatically.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -323,6 +334,45 @@ private struct ScriptRuleEditor: View {
     }
 }
 
+private struct ScriptKeychainSecretEditor: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var name = ""
+    @State private var value = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Script Keychain Secrets")
+            Text("Store API tokens or service passwords for scripts. Secret values are saved to Keychain and are not written to workspace JSON.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 10) {
+                TextField("Secret name", text: $name)
+                    .textFieldStyle(.roundedBorder)
+
+                SecureField("Secret value", text: $value)
+                    .textFieldStyle(.roundedBorder)
+
+                Button {
+                    model.saveScriptSecret(name: name, value: value)
+                    value = ""
+                } label: {
+                    Label("Save", systemImage: "key")
+                }
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button(role: .destructive) {
+                    model.deleteScriptSecret(name: name)
+                    value = ""
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+}
+
 private struct HookDefinitionsEditor: View {
     @Binding var hooks: [HookDraft]
 
@@ -389,6 +439,7 @@ private struct ScriptDraft: Identifiable, Equatable {
     var rules: [ScriptRuleDraft]
     var source: String
     var scope: ScriptScope
+    var allowedKeychainSecretsText: String
 
     init(
         id: UUID = UUID(),
@@ -397,7 +448,8 @@ private struct ScriptDraft: Identifiable, Equatable {
         subscribedEvents: Set<ScriptEventKind> = Set(ScriptEventKind.allCases),
         rules: [ScriptRuleDraft] = [ScriptRuleDraft()],
         source: String = "",
-        scope: ScriptScope = .global
+        scope: ScriptScope = .global,
+        allowedKeychainSecrets: Set<String> = []
     ) {
         self.id = id
         self.name = name
@@ -406,6 +458,7 @@ private struct ScriptDraft: Identifiable, Equatable {
         self.rules = rules
         self.source = source
         self.scope = scope
+        allowedKeychainSecretsText = allowedKeychainSecrets.sorted().joined(separator: ", ")
     }
 
     init(_ definition: ScriptDefinition) {
@@ -416,6 +469,7 @@ private struct ScriptDraft: Identifiable, Equatable {
         rules = definition.rules.map(ScriptRuleDraft.init)
         source = definition.source
         scope = definition.scope
+        allowedKeychainSecretsText = definition.allowedKeychainSecrets.sorted().joined(separator: ", ")
     }
 
     var definition: ScriptDefinition {
@@ -426,7 +480,10 @@ private struct ScriptDraft: Identifiable, Equatable {
             subscribedEvents: subscribedEvents,
             rules: rules.map(\.rule),
             source: source,
-            scope: scope
+            scope: scope,
+            allowedKeychainSecrets: ScriptDefinition.normalizedSecretNames(
+                allowedKeychainSecretsText.split(separator: ",").map(String.init)
+            )
         )
     }
 }

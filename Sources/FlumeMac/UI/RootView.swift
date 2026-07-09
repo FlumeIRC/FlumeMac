@@ -14,9 +14,7 @@ struct RootView: View {
                 switch destination {
                 case .serverSettings(let networkID):
                     ServerSettingsSheet(
-                        draft: ServerSettingsDraft(
-                            network: model.networks.first { $0.id == networkID }
-                        )
+                        draft: model.serverSettingsDraft(for: networkID)
                     )
                     .environmentObject(model)
                     .environment(\.flumeTheme, model.selectedTheme)

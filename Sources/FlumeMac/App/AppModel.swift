@@ -35,6 +35,7 @@ final class AppModel: ObservableObject {
 
     private let eventPipeline = ScriptEventPipeline()
     private let workspaceStore = LocalWorkspaceStore()
+    private let credentialStore = NetworkCredentialStore()
     private var sessions: [IRCNetwork.ID: IRCSession] = [:]
     private var sessionTasks: [IRCNetwork.ID: Task<Void, Never>] = [:]
     private var activeBatches: [IRCNetwork.ID: [String: IRCBatchReference]] = [:]
@@ -95,6 +96,7 @@ final class AppModel: ObservableObject {
         isWorkspacePersistenceEnabled = shouldEnableWorkspacePersistence
         didFinishInitializing = true
         normalizeSelection()
+        migratePersistedCredentialsToKeychainIfNeeded()
         if shouldConnectAutoConnectNetworks {
             connectAutoConnectNetworks()
         }
@@ -237,6 +239,38 @@ final class AppModel: ObservableObject {
         hooks = updatedHooks
     }
 
+    func saveScriptSecret(name: String, value: String) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            appendServerMessage("Keychain secret name cannot be empty.", networkID: selection.networkID)
+            return
+        }
+
+        credentialStore.saveScriptSecret(named: trimmedName, value: value)
+        appendServerMessage("Saved keychain secret \(trimmedName).", networkID: selection.networkID)
+    }
+
+    func deleteScriptSecret(name: String) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            appendServerMessage("Keychain secret name cannot be empty.", networkID: selection.networkID)
+            return
+        }
+
+        credentialStore.deleteScriptSecret(named: trimmedName)
+        appendServerMessage("Deleted keychain secret \(trimmedName).", networkID: selection.networkID)
+    }
+
+    func scriptSecret(named name: String, for scriptID: ScriptDefinition.ID) -> String? {
+        guard let script = scripts.first(where: { $0.id == scriptID }),
+              script.allowsKeychainSecret(named: name)
+        else {
+            return nil
+        }
+
+        return credentialStore.scriptSecret(named: name)
+    }
+
     func saveNotificationSettings(_ updatedSettings: NotificationSettings) {
         notificationSettings = updatedSettings
     }
@@ -248,6 +282,12 @@ final class AppModel: ObservableObject {
         } else if !allThemes.contains(where: { $0.id == self.selectedThemeID }) {
             self.selectedThemeID = FlumeTheme.presets[0].id
         }
+    }
+
+    func serverSettingsDraft(for networkID: IRCNetwork.ID?) -> ServerSettingsDraft {
+        let network = networks.first { $0.id == networkID }
+        let credentials = network.map { credentialStore.credentials(for: $0.id) } ?? NetworkCredentials()
+        return ServerSettingsDraft(network: network, credentials: credentials)
     }
 
     func handleRawMessageForTesting(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
@@ -435,6 +475,7 @@ final class AppModel: ObservableObject {
     }
 
     func saveServerSettings(_ draft: ServerSettingsDraft) {
+        let networkID = draft.networkID ?? UUID()
         let configuration = IRCServerConfiguration(
             host: draft.host,
             port: draft.port,
@@ -449,20 +490,29 @@ final class AppModel: ObservableObject {
             autoJoinChannels: draft.autoJoinChannels,
             autoConnect: draft.autoConnect
         )
+        let persistedConfiguration = configuration.removingStoredCredentials()
+        credentialStore.save(
+            NetworkCredentials(
+                serverPassword: draft.password.isEmpty ? nil : draft.password,
+                saslPassword: draft.saslPassword.isEmpty ? nil : draft.saslPassword
+            ),
+            for: networkID
+        )
 
         let address = "\(draft.host):\(draft.port)"
         if let networkID = draft.networkID,
            let index = networks.firstIndex(where: { $0.id == networkID }) {
             networks[index].name = draft.name
             networks[index].serverAddress = address
-            networks[index].serverConfiguration = configuration
-            networks[index].capabilityProfile = IRCCapabilityProfile(requested: configuration.requestedCapabilities)
+            networks[index].serverConfiguration = persistedConfiguration
+            networks[index].capabilityProfile = IRCCapabilityProfile(requested: persistedConfiguration.requestedCapabilities)
         } else {
             let network = IRCNetwork(
+                id: networkID,
                 name: draft.name,
                 serverAddress: address,
-                serverConfiguration: configuration,
-                capabilityProfile: IRCCapabilityProfile(requested: configuration.requestedCapabilities),
+                serverConfiguration: persistedConfiguration,
+                capabilityProfile: IRCCapabilityProfile(requested: persistedConfiguration.requestedCapabilities),
                 connectionState: .disconnected,
                 buffers: [Self.statusChannel()]
             )
@@ -498,7 +548,7 @@ final class AppModel: ObservableObject {
             return
         }
 
-        guard let configuration = network.serverConfiguration else {
+        guard let storedConfiguration = network.serverConfiguration else {
             presentServerSettings(for: network)
             return
         }
@@ -507,6 +557,7 @@ final class AppModel: ObservableObject {
             return
         }
 
+        let configuration = credentialStore.configurationByHydratingCredentials(storedConfiguration, networkID: networkID)
         let session = IRCSession(configuration: configuration)
         sessions[networkID] = session
         updateConnectionState(networkID: networkID, state: .connecting)
@@ -1188,6 +1239,35 @@ final class AppModel: ObservableObject {
             layout: workspaceLayout
         )
         try? workspaceStore.save(snapshot)
+    }
+
+    private func migratePersistedCredentialsToKeychainIfNeeded() {
+        guard isWorkspacePersistenceEnabled else {
+            return
+        }
+
+        var didMigrate = false
+        for networkIndex in networks.indices {
+            guard let configuration = networks[networkIndex].serverConfiguration,
+                  configuration.password != nil || configuration.saslPassword != nil
+            else {
+                continue
+            }
+
+            credentialStore.save(
+                NetworkCredentials(
+                    serverPassword: configuration.password,
+                    saslPassword: configuration.saslPassword
+                ),
+                for: networks[networkIndex].id
+            )
+            networks[networkIndex].serverConfiguration = configuration.removingStoredCredentials()
+            didMigrate = true
+        }
+
+        if didMigrate {
+            persistWorkspace()
+        }
     }
 
     private func handleSessionEvent(_ event: IRCSessionEvent, networkID: IRCNetwork.ID) {
@@ -2531,7 +2611,7 @@ struct ServerSettingsDraft: Equatable {
     var autoJoinChannels: [String]
     var autoConnect: Bool
 
-    init(network: IRCNetwork?) {
+    init(network: IRCNetwork?, credentials: NetworkCredentials = NetworkCredentials()) {
         networkID = network?.id
         name = network?.name ?? "New Network"
 
@@ -2542,9 +2622,9 @@ struct ServerSettingsDraft: Equatable {
             nickname = configuration.nickname
             username = configuration.username
             realName = configuration.realName
-            password = configuration.password ?? ""
+            password = credentials.serverPassword ?? configuration.password ?? ""
             saslUsername = configuration.saslUsername ?? ""
-            saslPassword = configuration.saslPassword ?? ""
+            saslPassword = credentials.saslPassword ?? configuration.saslPassword ?? ""
             requestedCapabilities = configuration.requestedCapabilities
             autoJoinChannels = configuration.autoJoinChannels
             autoConnect = configuration.autoConnect
@@ -2562,5 +2642,24 @@ struct ServerSettingsDraft: Equatable {
             autoJoinChannels = []
             autoConnect = false
         }
+    }
+}
+
+private extension IRCServerConfiguration {
+    func removingStoredCredentials() -> IRCServerConfiguration {
+        IRCServerConfiguration(
+            host: host,
+            port: port,
+            useTLS: useTLS,
+            nickname: nickname,
+            username: username,
+            realName: realName,
+            password: nil,
+            saslUsername: saslUsername,
+            saslPassword: nil,
+            requestedCapabilities: requestedCapabilities,
+            autoJoinChannels: autoJoinChannels,
+            autoConnect: autoConnect
+        )
     }
 }

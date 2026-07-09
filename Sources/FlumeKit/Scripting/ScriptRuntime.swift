@@ -48,6 +48,10 @@ public protocol ScriptRuntime: Sendable {
     func evaluate(_ event: ScriptEventContext, scripts: [ScriptDefinition]) async -> ScriptRuntimeDecision
 }
 
+public protocol ScriptSecretProvider: Sendable {
+    func secret(named name: String, for script: ScriptDefinition) async -> String?
+}
+
 public struct PlannedJavaScriptRuntime: ScriptRuntime {
     public init() {}
 

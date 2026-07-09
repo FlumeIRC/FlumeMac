@@ -62,3 +62,33 @@ func globalPartAndQuitFiltersApplyAcrossBuffers() {
         ).shouldDisplay)
     }
 }
+
+@Test
+func scriptKeychainSecretAllowlistNormalizesAndDefaultsWhenDecoding() throws {
+    let script = ScriptDefinition(
+        name: "Service Auth",
+        isEnabled: true,
+        subscribedEvents: [.privmsg],
+        rules: [],
+        source: "",
+        allowedKeychainSecrets: [" Build-Token ", "build-token", "SERVICE/API"]
+    )
+
+    #expect(script.allowedKeychainSecrets == ["build-token", "service/api"])
+    #expect(script.allowsKeychainSecret(named: "BUILD-TOKEN"))
+    #expect(!script.allowsKeychainSecret(named: "other-token"))
+
+    let legacyJSON = """
+    {
+      "id": "00000000-0000-0000-0000-000000000777",
+      "name": "Legacy",
+      "isEnabled": true,
+      "subscribedEvents": ["privmsg"],
+      "rules": [],
+      "source": "",
+      "scope": { "global": {} }
+    }
+    """
+    let legacyScript = try JSONDecoder().decode(ScriptDefinition.self, from: Data(legacyJSON.utf8))
+    #expect(legacyScript.allowedKeychainSecrets.isEmpty)
+}

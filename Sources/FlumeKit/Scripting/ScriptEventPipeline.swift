@@ -70,6 +70,7 @@ public struct ScriptDefinition: Identifiable, Codable, Hashable, Sendable {
     public var rules: [ScriptRule]
     public var source: String
     public var scope: ScriptScope
+    public var allowedKeychainSecrets: Set<String>
 
     public init(
         id: UUID = UUID(),
@@ -78,7 +79,8 @@ public struct ScriptDefinition: Identifiable, Codable, Hashable, Sendable {
         subscribedEvents: Set<ScriptEventKind>,
         rules: [ScriptRule],
         source: String,
-        scope: ScriptScope = .global
+        scope: ScriptScope = .global,
+        allowedKeychainSecrets: Set<String> = []
     ) {
         self.id = id
         self.name = name
@@ -87,6 +89,7 @@ public struct ScriptDefinition: Identifiable, Codable, Hashable, Sendable {
         self.rules = rules
         self.source = source
         self.scope = scope
+        self.allowedKeychainSecrets = Self.normalizedSecretNames(allowedKeychainSecrets)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -97,6 +100,7 @@ public struct ScriptDefinition: Identifiable, Codable, Hashable, Sendable {
         case rules
         case source
         case scope
+        case allowedKeychainSecrets
     }
 
     public init(from decoder: Decoder) throws {
@@ -108,6 +112,20 @@ public struct ScriptDefinition: Identifiable, Codable, Hashable, Sendable {
         rules = try container.decode([ScriptRule].self, forKey: .rules)
         source = try container.decode(String.self, forKey: .source)
         scope = try container.decodeIfPresent(ScriptScope.self, forKey: .scope) ?? .global
+        allowedKeychainSecrets = Self.normalizedSecretNames(
+            try container.decodeIfPresent(Set<String>.self, forKey: .allowedKeychainSecrets) ?? []
+        )
+    }
+
+    public func allowsKeychainSecret(named name: String) -> Bool {
+        Self.normalizedSecretNames([name]).first.map { allowedKeychainSecrets.contains($0) } ?? false
+    }
+
+    public static func normalizedSecretNames(_ names: some Sequence<String>) -> Set<String> {
+        Set(names.compactMap { name in
+            let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return normalized.isEmpty ? nil : normalized
+        })
     }
 }
 

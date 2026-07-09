@@ -24,6 +24,7 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - member list
 - Multi-server, multi-buffer data model with distinct status, channel, and query buffers.
 - Local JSON persistence for networks, buffers, selected theme, aliases, scripts, and current selection.
+- Keychain storage for server/SASL passwords and script secrets; workspace JSON persists non-secret settings and per-script secret allowlists only.
 - Theme presets inspired by native command-palette tools: restrained tinting, vibrancy, dark materials, and fast controls.
 - Initial script/event pipeline for filtering and reacting to:
   - `privmsg`
@@ -37,6 +38,10 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
 - Persisted filter scopes:
   - global across all networks and channels
   - one specific channel
+- Script Keychain boundary:
+  - named script secrets are stored in Keychain
+  - scripts persist an explicit allowlist of readable secret names
+  - IRC server and SASL credentials are kept in a separate Keychain namespace
 - Client-side PRECIS preparation helpers for:
   - RFC 8266 nicknames
   - RFC 8265 case-mapped usernames
@@ -82,6 +87,8 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - ordered, rate-limited outbound chat queue
 - App-model session wiring:
   - add/edit server settings sheet
+  - Keychain-backed server/SASL credential storage and migration from older workspace JSON
+  - Keychain-backed named script secrets for future JavaScriptCore runtime APIs
   - connect/disconnect controls
   - live `IRCSession.events` routing into buffers
   - channel/private-message buffer creation from incoming traffic
@@ -162,5 +169,6 @@ The app should split into four main layers:
 2. Extend routing coverage for topic metadata, account/away/chghost/setname, WHOIS numerics, batches, and CTCP replies.
 3. Refine the adaptive iPad layout and scene restoration for detached buffer windows.
 4. Refine the hidden/auto-hidden network-pane recovery control so it fits the channel header without looking visually out of place.
-5. Replace the placeholder script runtime with JavaScriptCore execution and a small permission model.
+5. Replace the placeholder script runtime with JavaScriptCore execution, wiring the script Keychain allowlist into a constrained `keychain.get(name)` API.
 6. Add persistence controls for clearing scrollback and exporting/importing workspace state.
+7. Add per-network identity profiles and TLS/certificate controls.
