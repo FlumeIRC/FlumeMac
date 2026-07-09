@@ -2,6 +2,8 @@ import Foundation
 import JavaScriptCore
 
 public struct JavaScriptCoreScriptRuntime: ScriptRuntime {
+    public static let maximumOutboundCommandsPerScript = 8
+
     private let secretProvider: (any ScriptSecretProvider)?
 
     public init(secretProvider: (any ScriptSecretProvider)? = nil) {
@@ -63,7 +65,7 @@ public struct JavaScriptCoreScriptRuntime: ScriptRuntime {
             shouldDisplay: !state.didDrop,
             highlights: state.didHighlight ? [script.name] : [],
             consoleLines: state.consoleLines,
-            outboundCommands: state.outboundCommands
+            outboundCommands: Array(state.outboundCommands.prefix(Self.maximumOutboundCommandsPerScript))
         )
     }
 
@@ -151,12 +153,18 @@ private final class ScriptEventObject: NSObject, ScriptEventObjectExport {
         guard !command.isEmpty else {
             return
         }
+        guard state.canAppendOutboundCommand else {
+            return
+        }
         state.outboundCommands.append(command)
     }
 
     func reply(_ text: String) {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty, !sender.isEmpty, sender != "server" else {
+            return
+        }
+        guard state.canAppendOutboundCommand else {
             return
         }
         state.outboundCommands.append("PRIVMSG \(sender) :\(body)")
@@ -169,9 +177,21 @@ private final class ScriptRuntimeState {
     var didHighlight = false
     var consoleLines: [String] = []
     var outboundCommands: [String] = []
+    private var didLogOutboundLimit = false
 
     init(scriptName: String) {
         self.scriptName = scriptName
+    }
+
+    var canAppendOutboundCommand: Bool {
+        if outboundCommands.count < JavaScriptCoreScriptRuntime.maximumOutboundCommandsPerScript {
+            return true
+        }
+        if !didLogOutboundLimit {
+            didLogOutboundLimit = true
+            log("Outbound command limit reached; additional commands were ignored.")
+        }
+        return false
     }
 
     func log(_ line: String) {

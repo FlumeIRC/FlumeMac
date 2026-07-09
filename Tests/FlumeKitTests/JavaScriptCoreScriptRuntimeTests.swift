@@ -94,3 +94,26 @@ func javaScriptRuntimeReportsExceptionsAsConsoleLines() {
     #expect(decision.shouldDisplay)
     #expect(decision.consoleLines.contains { $0.contains("[broken] Exception: Error: boom") })
 }
+
+@Test
+func javaScriptRuntimeCapsOutboundCommandsPerScript() {
+    let script = ScriptDefinition(
+        name: "noisy",
+        isEnabled: true,
+        subscribedEvents: [.privmsg],
+        rules: [],
+        source: """
+        on("privmsg", event => {
+          for (let i = 0; i < 20; i++) {
+            event.command("NOTICE " + event.sender + " :" + i)
+          }
+        })
+        """
+    )
+    let decision = JavaScriptCoreScriptRuntime().evaluateSync(context(), scripts: [script])
+
+    #expect(decision.outboundCommands.count == JavaScriptCoreScriptRuntime.maximumOutboundCommandsPerScript)
+    #expect(decision.outboundCommands.first == "NOTICE alice :0")
+    #expect(decision.outboundCommands.last == "NOTICE alice :7")
+    #expect(decision.consoleLines == ["[noisy] Outbound command limit reached; additional commands were ignored."])
+}

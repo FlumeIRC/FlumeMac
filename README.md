@@ -124,6 +124,8 @@ Alias templates support `$*` or `{args}` placeholders. If no placeholder is pres
   - `event.drop()`, `event.highlight()`, `event.command(raw)`, and `event.reply(text)`
   - `console.log(...)` output routed into the script console
   - constrained `keychain.get(name)` access using per-script allowlists
+  - in-editor API reference and insertable examples
+  - outbound command cap per script/event to prevent accidental command floods
 
 ## Run
 
@@ -172,6 +174,6 @@ The app should split into four main layers:
 2. Extend routing coverage for topic metadata, account/away/chghost/setname, WHOIS numerics, batches, and CTCP replies.
 3. Refine the adaptive iPad layout and scene restoration for detached buffer windows.
 4. Refine the hidden/auto-hidden network-pane recovery control so it fits the channel header without looking visually out of place.
-5. Harden the JavaScriptCore runtime with execution timeouts, API docs/examples, script import/export, and stronger permission UX.
+5. Harden the JavaScriptCore runtime with execution timeouts, script import/export, and stronger permission review UX.
 6. Add persistence controls for clearing scrollback and exporting/importing workspace state.
 7. Add per-network identity profiles and TLS/certificate controls.

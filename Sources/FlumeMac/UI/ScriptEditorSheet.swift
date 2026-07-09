@@ -252,12 +252,31 @@ private struct ScriptDetailEditor: View {
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    SectionLabel("Source")
+                    HStack {
+                        SectionLabel("Source")
+                        Spacer()
+                        Menu {
+                            ForEach(ScriptExample.allCases, id: \.self) { example in
+                                Button(example.title) {
+                                    draft.source = example.source
+                                    draft.subscribedEvents = example.events
+                                    if !example.allowedKeychainSecrets.isEmpty {
+                                        draft.allowedKeychainSecretsText = example.allowedKeychainSecrets.sorted().joined(separator: ", ")
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label("Insert Example", systemImage: "doc.badge.plus")
+                        }
+                        .menuStyle(.borderlessButton)
+                    }
                     TextEditor(text: $draft.source)
                         .font(.system(size: 12, design: .monospaced))
                         .frame(minHeight: 120)
                         .scrollContentBackground(.hidden)
                         .background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+
+                    ScriptAPIReference()
                 }
             }
         }
@@ -272,6 +291,107 @@ private struct ScriptDetailEditor: View {
             } else {
                 draft.subscribedEvents.remove(eventKind)
             }
+        }
+    }
+}
+
+private struct ScriptAPIReference: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("API")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Text("""
+            on("privmsg", event => { ... }) or on(["privmsg", "notice"], event => { ... })
+            event fields: kind, network, buffer, sender, text, timestamp
+            actions: event.drop(), event.highlight(), event.reply(text), event.command(rawIRC)
+            utilities: console.log(value), keychain.get(name)
+            """)
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+        }
+        .padding(10)
+        .background(.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private enum ScriptExample: String, CaseIterable {
+    case quietNickServ
+    case highlightKeyword
+    case keychainToken
+    case autoReply
+
+    var title: String {
+        switch self {
+        case .quietNickServ:
+            "Drop NickServ Notice"
+        case .highlightKeyword:
+            "Highlight Keyword"
+        case .keychainToken:
+            "Use Keychain Secret"
+        case .autoReply:
+            "Auto Reply"
+        }
+    }
+
+    var events: Set<ScriptEventKind> {
+        switch self {
+        case .quietNickServ:
+            [.notice]
+        case .highlightKeyword, .keychainToken, .autoReply:
+            [.privmsg]
+        }
+    }
+
+    var allowedKeychainSecrets: Set<String> {
+        switch self {
+        case .keychainToken:
+            ["api-token"]
+        default:
+            []
+        }
+    }
+
+    var source: String {
+        switch self {
+        case .quietNickServ:
+            """
+            on("notice", event => {
+              if (event.sender == "NickServ" && event.text.indexOf("registered") >= 0) {
+                event.drop()
+              }
+            })
+            """
+        case .highlightKeyword:
+            """
+            on("privmsg", event => {
+              if (event.text.toLowerCase().indexOf("flume") >= 0) {
+                console.log("highlighted " + event.sender + " in " + event.buffer)
+                event.highlight()
+              }
+            })
+            """
+        case .keychainToken:
+            """
+            on("privmsg", event => {
+              const token = keychain.get("api-token")
+              if (!token) {
+                console.log("Missing api-token")
+                return
+              }
+              console.log("Loaded api-token for external service auth")
+            })
+            """
+        case .autoReply:
+            """
+            on("privmsg", event => {
+              if (event.text == "!ping") {
+                event.reply("pong")
+              }
+            })
+            """
         }
     }
 }
