@@ -1469,6 +1469,10 @@ final class AppModel: ObservableObject {
             let attemptedNick = raw.parameters.dropFirst().first ?? network?.serverConfiguration?.nickname ?? "unknown"
             let reason = raw.trailing ?? "Nickname is unavailable."
             appendServerMessage("Nickname issue for \(attemptedNick): \(reason). Try /nick <newnick>.", networkID: networkID)
+        case .numeric(301):
+            routeWhoisAway(raw, networkID: networkID)
+        case .numeric(307), .numeric(310), .numeric(320), .numeric(335), .numeric(379):
+            routeWhoisStatus(raw, networkID: networkID)
         case .numeric(311):
             routeWhoisUser(raw, networkID: networkID)
         case .numeric(312):
@@ -1755,8 +1759,8 @@ final class AppModel: ObservableObject {
 
         let user = raw.parameters[0]
         let host = raw.parameters[1]
-        updateMemberIdentity(nick: nick, user: user, host: host, account: .unchanged, realName: nil, isAway: nil, networkID: networkID)
-        appendServerMessage("\(nick) is now \(user)@\(host)", networkID: networkID)
+        let affectedChannels = updateMemberIdentity(nick: nick, user: user, host: host, account: .unchanged, realName: nil, isAway: nil, networkID: networkID)
+        appendIdentityNotice("\(nick) is now \(user)@\(host).", affectedChannels: affectedChannels, networkID: networkID)
     }
 
     private func routeAway(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
@@ -1776,8 +1780,8 @@ final class AppModel: ObservableObject {
         }
 
         let account = normalizedAccount(raw.parameters.first ?? raw.trailing)
-        updateMemberIdentity(nick: nick, user: nil, host: nil, account: .set(account), realName: nil, isAway: nil, networkID: networkID)
-        appendServerMessage(account.map { "\(nick) is logged in as \($0)." } ?? "\(nick) logged out.", networkID: networkID)
+        let affectedChannels = updateMemberIdentity(nick: nick, user: nil, host: nil, account: .set(account), realName: nil, isAway: nil, networkID: networkID)
+        appendIdentityNotice(account.map { "\(nick) is logged in as \($0)." } ?? "\(nick) logged out.", affectedChannels: affectedChannels, networkID: networkID)
     }
 
     private func routeSetName(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
@@ -1792,8 +1796,8 @@ final class AppModel: ObservableObject {
             return
         }
 
-        updateMemberIdentity(nick: nick, user: nil, host: nil, account: .unchanged, realName: realName, isAway: nil, networkID: networkID)
-        appendServerMessage("\(nick) is now \(realName).", networkID: networkID)
+        let affectedChannels = updateMemberIdentity(nick: nick, user: nil, host: nil, account: .unchanged, realName: realName, isAway: nil, networkID: networkID)
+        appendIdentityNotice("\(nick) is now \(realName).", affectedChannels: affectedChannels, networkID: networkID)
     }
 
     private func routeBatch(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
@@ -1832,6 +1836,26 @@ final class AppModel: ObservableObject {
         let realName = raw.trailing
         updateMemberIdentity(nick: nick, user: user, host: host, account: .unchanged, realName: realName, isAway: nil, networkID: networkID)
         appendWhoisLine(nick: nick, body: "\(user)@\(host)\(realName.map { " - \($0)" } ?? "")", networkID: networkID)
+    }
+
+    private func routeWhoisAway(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
+        guard raw.parameters.count >= 2 else {
+            appendServerMessage(serverLine(from: raw), networkID: networkID)
+            return
+        }
+
+        let nick = raw.parameters[1]
+        updateMemberIdentity(nick: nick, user: nil, host: nil, account: .unchanged, realName: nil, isAway: true, networkID: networkID)
+        appendWhoisLine(nick: nick, body: "away: \(raw.trailing ?? "")", networkID: networkID)
+    }
+
+    private func routeWhoisStatus(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
+        guard raw.parameters.count >= 2 else {
+            appendServerMessage(serverLine(from: raw), networkID: networkID)
+            return
+        }
+
+        appendWhoisLine(nick: raw.parameters[1], body: raw.trailing ?? raw.parameters.dropFirst(2).joined(separator: " "), networkID: networkID)
     }
 
     private func routeWhoisServer(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
@@ -1926,6 +1950,21 @@ final class AppModel: ObservableObject {
             networkID: networkID,
             bufferName: nick
         )
+    }
+
+    private func appendIdentityNotice(_ body: String, affectedChannels: [String], networkID: IRCNetwork.ID) {
+        guard !affectedChannels.isEmpty else {
+            appendServerMessage(body, networkID: networkID)
+            return
+        }
+
+        for channelName in affectedChannels {
+            appendMessage(
+                IRCMessage(kind: .serverNotice, sender: "identity", body: body, timestamp: Date()),
+                networkID: networkID,
+                bufferName: channelName
+            )
+        }
     }
 
     private func append(_ message: IRCMessage) {
@@ -2606,6 +2645,7 @@ final class AppModel: ObservableObject {
         return affectedChannels
     }
 
+    @discardableResult
     private func updateMemberIdentity(
         nick: String,
         user: String?,
@@ -2614,16 +2654,18 @@ final class AppModel: ObservableObject {
         realName: String?,
         isAway: Bool?,
         networkID: IRCNetwork.ID
-    ) {
+    ) -> [String] {
         guard let networkIndex = networks.firstIndex(where: { $0.id == networkID }) else {
-            return
+            return []
         }
 
+        var affectedChannels: [String] = []
         for bufferIndex in networks[networkIndex].buffers.indices where networks[networkIndex].buffers[bufferIndex].kind == .channel {
             guard let memberIndex = networks[networkIndex].buffers[bufferIndex].members.firstIndex(where: { $0.nick.caseInsensitiveCompare(nick) == .orderedSame }) else {
                 continue
             }
 
+            affectedChannels.append(networks[networkIndex].buffers[bufferIndex].name)
             if let user {
                 networks[networkIndex].buffers[bufferIndex].members[memberIndex].user = user
             }
@@ -2643,6 +2685,7 @@ final class AppModel: ObservableObject {
                 networks[networkIndex].buffers[bufferIndex].members[memberIndex].isAway = isAway
             }
         }
+        return affectedChannels
     }
 
     private func applyMemberModes(_ modeParameters: ArraySlice<String>, channelName: String, networkID: IRCNetwork.ID) {

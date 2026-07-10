@@ -383,11 +383,47 @@ func appModelRoutesWhoisOutputIntoQueryBuffer() throws {
     let fixture = makeRoutingModel()
 
     fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 301 me alice :Working remotely"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
         try parseIRC(":irc.primary.test 311 me alice alice-user alice.host * :Alice Person"),
         networkID: fixture.primaryID
     )
     fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 312 me alice irc.primary.test :Primary IRCd"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 313 me alice :is an IRC operator"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 317 me alice 125 1700000000 :seconds idle, signon time"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 319 me alice :@#swift +#other"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 307 me alice :has identified for this nick"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 320 me alice :is identified to services"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
         try parseIRC(":irc.primary.test 330 me alice alice-account :is logged in as"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 338 me alice alice.host :actually using host"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 671 me alice :is using a secure connection"),
         networkID: fixture.primaryID
     )
     fixture.model.handleRawMessageForTesting(
@@ -401,10 +437,23 @@ func appModelRoutesWhoisOutputIntoQueryBuffer() throws {
 
     #expect(query.kind == .query)
     #expect(query.messages.map(\.sender).allSatisfy { $0 == "whois" })
+    #expect(query.messages.contains { $0.body == "away: Working remotely" })
     #expect(query.messages.contains { $0.body == "alice-user@alice.host - Alice Person" })
+    #expect(query.messages.contains { $0.body == "server irc.primary.test - Primary IRCd" })
+    #expect(query.messages.contains { $0.body == "is an IRC operator" })
+    #expect(query.messages.contains { $0.body.hasPrefix("idle 2m 5s") })
+    #expect(query.messages.contains { $0.body == "channels @#swift +#other" })
+    #expect(query.messages.contains { $0.body == "has identified for this nick" })
+    #expect(query.messages.contains { $0.body == "is identified to services" })
     #expect(query.messages.contains { $0.body == "logged in as alice-account" })
+    #expect(query.messages.contains { $0.body == "actually using host" })
+    #expect(query.messages.contains { $0.body == "is using a secure connection" })
     #expect(query.messages.contains { $0.body == "End of WHOIS" })
     #expect(status.messages.contains { $0.body.contains("[WHOIS alice]") })
+
+    let swiftChannel = try buffer("#swift", in: primary)
+    #expect(try member("alice", in: swiftChannel).isAway)
+    #expect(try member("alice", in: swiftChannel).account == "alice-account")
 }
 
 @Test
@@ -469,6 +518,105 @@ func appModelQueuesListedChannelJoinsWhenDisconnected() throws {
     #expect(channel.kind == .channel)
     #expect(fixture.model.selection == BufferSelection(networkID: fixture.primaryID, bufferID: channel.id))
     #expect(status.messages.last?.body == "Queued channel #new, but the network is disconnected.")
+}
+
+@Test
+@MainActor
+func appModelRoutesIRCv3IdentityNotificationsAcrossSharedChannels() throws {
+    let fixture = makeRoutingModel()
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice@old.host ACCOUNT alice-account"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice@old.host AWAY :at lunch"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice@old.host CHGHOST alice-user new.host"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice-user@new.host SETNAME :Alice Cooper"),
+        networkID: fixture.primaryID
+    )
+
+    let primary = try network(fixture.primaryID, in: fixture.model)
+    let swiftChannel = try buffer("#swift", in: primary)
+    let otherChannel = try buffer("#other", in: primary)
+    let secondarySwift = try buffer("#swift", in: try network(fixture.secondaryID, in: fixture.model))
+
+    for channel in [swiftChannel, otherChannel] {
+        let alice = try member("alice", in: channel)
+        #expect(alice.account == "alice-account")
+        #expect(alice.isAway)
+        #expect(alice.user == "alice-user")
+        #expect(alice.host == "new.host")
+        #expect(alice.realName == "Alice Cooper")
+        #expect(channel.messages.contains { $0.sender == "identity" && $0.body == "alice is logged in as alice-account." })
+        #expect(channel.messages.contains { $0.sender == "identity" && $0.body == "alice is now alice-user@new.host." })
+        #expect(channel.messages.contains { $0.sender == "identity" && $0.body == "alice is now Alice Cooper." })
+    }
+
+    #expect(try member("alice", in: secondarySwift).account == nil)
+    #expect(try member("alice", in: secondarySwift).host == nil)
+}
+
+@Test
+@MainActor
+func appModelAttachesActiveBatchReferencesToMessages() throws {
+    let fixture = makeRoutingModel()
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test BATCH +history chathistory #swift"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC("@batch=history :alice!alice@host PRIVMSG #swift :batched hello"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test BATCH -history"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC("@batch=history :alice!alice@host PRIVMSG #swift :after batch"),
+        networkID: fixture.primaryID
+    )
+
+    let primary = try network(fixture.primaryID, in: fixture.model)
+    let swiftChannel = try buffer("#swift", in: primary)
+    let batched = try #require(swiftChannel.messages.first { $0.body == "batched hello" })
+    let afterBatch = try #require(swiftChannel.messages.first { $0.body == "after batch" })
+    let status = try buffer("Status", in: primary)
+
+    #expect(batched.batch == IRCBatchReference(id: "history", type: "chathistory", parameters: ["#swift"]))
+    #expect(afterBatch.batch == IRCBatchReference(id: "history"))
+    #expect(status.messages.contains { $0.body == "Batch history started (chathistory)." })
+    #expect(status.messages.contains { $0.body == "Batch history ended." })
+}
+
+@Test
+@MainActor
+func appModelDisplaysCTCPRequestsAndReplies() throws {
+    let fixture = makeRoutingModel()
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice@host PRIVMSG #swift :\u{1}VERSION\u{1}"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice@host NOTICE me :\u{1}PING 12345\u{1}"),
+        networkID: fixture.primaryID
+    )
+
+    let primary = try network(fixture.primaryID, in: fixture.model)
+    let swiftChannel = try buffer("#swift", in: primary)
+    let query = try buffer("alice", in: primary)
+
+    #expect(swiftChannel.messages.contains { $0.sender == "CTCP" && $0.body == "Request from alice: VERSION" })
+    #expect(query.messages.contains { $0.sender == "CTCP" && $0.body == "Reply from alice: PING 12345" })
 }
 
 @Test

@@ -107,6 +107,8 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - WHOIS output mirrored into the target nick/query buffer
   - combined channel settings sheet for topic updates and common mode changes
   - LIST channel-list routing with a searchable channel browser and Join actions
+  - IRCv3 account/away/chghost/setname state updates across shared channel memberships
+  - active batch tracking for tagged transcript messages
   - CTCP request/reply display and common automatic replies
   - Unicode-safe 512-byte message splitting
   - notification-aware unread/highlight routing
@@ -183,9 +185,8 @@ The app should split into four main layers:
 ## Next Steps
 
 1. Add live smoke testing notes/matrix for Libera, OFTC, and an Ergo test server.
-2. Extend routing coverage for topic metadata, account/away/chghost/setname, WHOIS numerics, batches, and CTCP replies.
-3. Refine the adaptive iPad layout and scene restoration for detached buffer windows.
-4. Refine the hidden/auto-hidden network-pane recovery control so it fits the channel header without looking visually out of place.
-5. Harden the JavaScriptCore runtime with execution timeouts, script import/export, and stronger permission review UX.
-6. Add persistence controls for clearing scrollback and exporting/importing workspace state.
-7. Add per-network identity profiles and TLS/certificate controls.
+2. Refine the adaptive iPad layout and scene restoration for detached buffer windows.
+3. Refine the hidden/auto-hidden network-pane recovery control so it fits the channel header without looking visually out of place.
+4. Harden the JavaScriptCore runtime with execution timeouts, script import/export, and stronger permission review UX.
+5. Add persistence controls for clearing scrollback and exporting/importing workspace state.
+6. Add per-network identity profiles and TLS/certificate controls.
