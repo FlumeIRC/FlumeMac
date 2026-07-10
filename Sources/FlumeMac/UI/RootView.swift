@@ -34,6 +34,10 @@ struct RootView: View {
                     NotificationSettingsSheet(settings: model.notificationSettings, networks: model.networks)
                         .environmentObject(model)
                         .environment(\.flumeTheme, model.selectedTheme)
+                case .channelList(let networkID):
+                    ChannelListSheet(networkID: networkID)
+                        .environmentObject(model)
+                        .environment(\.flumeTheme, model.selectedTheme)
                 case .topicEditor(let networkID, let bufferID):
                     if let buffer = model.buffer(networkID: networkID, bufferID: bufferID) {
                         TopicEditorSheet(networkID: networkID, bufferID: bufferID, channelName: buffer.name, initialTopic: buffer.topic)

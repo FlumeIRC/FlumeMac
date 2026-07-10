@@ -32,6 +32,7 @@ final class AppModel: ObservableObject {
     @Published var workspaceLayout: WorkspaceLayout {
         didSet { persistWorkspace() }
     }
+    @Published var channelLists: [IRCNetwork.ID: ChannelListState] = [:]
 
     private let eventPipeline = ScriptEventPipeline()
     private let workspaceStore = LocalWorkspaceStore()
@@ -228,6 +229,10 @@ final class AppModel: ObservableObject {
         presentedSheet = .notificationSettings
     }
 
+    func presentChannelList() {
+        presentedSheet = .channelList(networkID: selection.networkID)
+    }
+
     func presentTopicEditor() {
         guard let bufferID = selection.bufferID, selectedBuffer?.kind == .channel else {
             return
@@ -330,6 +335,37 @@ final class AppModel: ObservableObject {
         }
 
         appendServerMessage("Joining invited channel \(channelName)...", networkID: targetNetworkID)
+        Task { [session] in
+            try? await session.sendCommand("JOIN", parameters: [channelName])
+        }
+    }
+
+    func requestChannelList(networkID: IRCNetwork.ID? = nil) {
+        let targetNetworkID = networkID ?? selection.networkID
+        guard let session = sessions[targetNetworkID] else {
+            appendServerMessage("Connect before requesting the channel list.", networkID: targetNetworkID)
+            return
+        }
+
+        channelLists[targetNetworkID] = ChannelListState(isLoading: true, channels: [])
+        appendServerMessage("Requesting channel list...", networkID: targetNetworkID)
+        Task { [session] in
+            try? await session.sendCommand("LIST")
+        }
+    }
+
+    func joinListedChannel(_ channel: String, networkID: IRCNetwork.ID? = nil) {
+        let targetNetworkID = networkID ?? selection.networkID
+        let channelName = normalizedChannelName(channel)
+        ensureChannel(named: channelName, networkID: targetNetworkID)
+        selectChannel(named: channelName, networkID: targetNetworkID)
+
+        guard let session = sessions[targetNetworkID] else {
+            appendServerMessage("Queued channel \(channelName), but the network is disconnected.", networkID: targetNetworkID)
+            return
+        }
+
+        appendServerMessage("Joining \(channelName)...", networkID: targetNetworkID)
         Task { [session] in
             try? await session.sendCommand("JOIN", parameters: [channelName])
         }
@@ -1417,6 +1453,17 @@ final class AppModel: ObservableObject {
         case .numeric(5):
             updateISupport(from: raw, networkID: networkID)
             appendServerMessage(serverLine(from: raw), networkID: networkID)
+        case .numeric(321):
+            channelLists[networkID] = ChannelListState(isLoading: true, channels: [])
+            appendServerMessage("Channel list started.", networkID: networkID)
+        case .numeric(322):
+            routeListEntry(raw, networkID: networkID)
+        case .numeric(323):
+            if channelLists[networkID] == nil {
+                channelLists[networkID] = ChannelListState()
+            }
+            channelLists[networkID]?.isLoading = false
+            appendServerMessage("Channel list complete.", networkID: networkID)
         case .numeric(432), .numeric(433), .numeric(436), .numeric(437):
             let network = networks.first { $0.id == networkID }
             let attemptedNick = raw.parameters.dropFirst().first ?? network?.serverConfiguration?.nickname ?? "unknown"
@@ -1487,6 +1534,20 @@ final class AppModel: ObservableObject {
             ensureBuffer(named: sender, kind: .query, networkID: networkID)
             appendMessage(message, networkID: networkID, bufferName: sender)
         }
+    }
+
+    private func routeListEntry(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
+        guard raw.parameters.count >= 3 else {
+            appendServerMessage(serverLine(from: raw), networkID: networkID)
+            return
+        }
+
+        let channelName = raw.parameters[1]
+        let visibleUsers = Int(raw.parameters[2]) ?? 0
+        let topic = raw.trailing ?? ""
+        var state = channelLists[networkID] ?? ChannelListState(isLoading: true, channels: [])
+        state.upsert(ChannelListEntry(name: channelName, visibleUsers: visibleUsers, topic: topic))
+        channelLists[networkID] = state
     }
 
     private func routeCTCP(
@@ -2678,6 +2739,33 @@ struct ChannelModeChange: Equatable, Sendable {
     var argument: String?
 }
 
+struct ChannelListState: Equatable, Sendable {
+    var isLoading: Bool = false
+    var channels: [ChannelListEntry] = []
+
+    mutating func upsert(_ entry: ChannelListEntry) {
+        if let index = channels.firstIndex(where: { $0.name.caseInsensitiveCompare(entry.name) == .orderedSame }) {
+            channels[index] = entry
+        } else {
+            channels.append(entry)
+        }
+        channels.sort {
+            if $0.visibleUsers == $1.visibleUsers {
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+            return $0.visibleUsers > $1.visibleUsers
+        }
+    }
+}
+
+struct ChannelListEntry: Identifiable, Equatable, Sendable {
+    var name: String
+    var visibleUsers: Int
+    var topic: String
+
+    var id: String { name.lowercased() }
+}
+
 private extension IRCMessage {
     var clientMessageID: String? {
         clientOnlyTags["draft/client-message-id"]
@@ -2733,6 +2821,7 @@ enum SheetDestination: Identifiable, Hashable {
     case scriptEditor
     case themeEditor
     case notificationSettings
+    case channelList(networkID: IRCNetwork.ID)
     case topicEditor(networkID: IRCNetwork.ID, bufferID: IRCBuffer.ID)
 
     var id: String {
@@ -2747,6 +2836,8 @@ enum SheetDestination: Identifiable, Hashable {
             "theme-editor"
         case .notificationSettings:
             "notification-settings"
+        case .channelList(let networkID):
+            "channel-list-\(networkID.uuidString)"
         case .topicEditor(let networkID, let bufferID):
             "topic-editor-\(networkID.uuidString)-\(bufferID.uuidString)"
         }

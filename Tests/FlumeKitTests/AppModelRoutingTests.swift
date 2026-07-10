@@ -409,6 +409,70 @@ func appModelRoutesWhoisOutputIntoQueryBuffer() throws {
 
 @Test
 @MainActor
+func appModelRoutesChannelListNumerics() throws {
+    let fixture = makeRoutingModel()
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 321 me Channel :Users Name"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 322 me #small 3 :Small topic"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 322 me #large 42 :Large topic"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 322 me #small 5 :Updated topic"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 323 me :End of LIST"),
+        networkID: fixture.primaryID
+    )
+
+    let state = try #require(fixture.model.channelLists[fixture.primaryID])
+    #expect(state.isLoading == false)
+    #expect(state.channels.map(\.name) == ["#large", "#small"])
+    #expect(state.channels.map(\.visibleUsers) == [42, 5])
+    #expect(state.channels.last?.topic == "Updated topic")
+
+    let status = try buffer("Status", in: try network(fixture.primaryID, in: fixture.model))
+    #expect(status.messages.contains { $0.body == "Channel list started." })
+    #expect(status.messages.contains { $0.body == "Channel list complete." })
+}
+
+@Test
+@MainActor
+func appModelReportsDisconnectedChannelListRequests() throws {
+    let fixture = makeRoutingModel()
+
+    fixture.model.requestChannelList(networkID: fixture.primaryID)
+
+    let status = try buffer("Status", in: try network(fixture.primaryID, in: fixture.model))
+    #expect(status.messages.last?.body == "Connect before requesting the channel list.")
+}
+
+@Test
+@MainActor
+func appModelQueuesListedChannelJoinsWhenDisconnected() throws {
+    let fixture = makeRoutingModel()
+
+    fixture.model.joinListedChannel("new", networkID: fixture.primaryID)
+
+    let primary = try network(fixture.primaryID, in: fixture.model)
+    let channel = try buffer("#new", in: primary)
+    let status = try buffer("Status", in: primary)
+
+    #expect(channel.kind == .channel)
+    #expect(fixture.model.selection == BufferSelection(networkID: fixture.primaryID, bufferID: channel.id))
+    #expect(status.messages.last?.body == "Queued channel #new, but the network is disconnected.")
+}
+
+@Test
+@MainActor
 func appModelReportsDisconnectedChannelModeChanges() throws {
     let fixture = makeRoutingModel()
     let primary = try network(fixture.primaryID, in: fixture.model)

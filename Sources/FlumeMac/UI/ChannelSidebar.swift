@@ -45,6 +45,14 @@ struct ChannelSidebar: View {
                     }
 
                     Button {
+                        model.presentChannelList()
+                    } label: {
+                        Image(systemName: "list.bullet.rectangle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Channel list")
+
+                    Button {
                         toggleConnection()
                     } label: {
                         Image(systemName: model.selectedNetwork?.connectionState == .connected ? "stop.fill" : "play.fill")

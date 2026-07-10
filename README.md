@@ -106,6 +106,7 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - actionable INVITE messages with Join/Dismiss controls
   - WHOIS output mirrored into the target nick/query buffer
   - combined channel settings sheet for topic updates and common mode changes
+  - LIST channel-list routing with a searchable channel browser and Join actions
   - CTCP request/reply display and common automatic replies
   - Unicode-safe 512-byte message splitting
   - notification-aware unread/highlight routing
