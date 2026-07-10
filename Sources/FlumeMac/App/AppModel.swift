@@ -102,6 +102,7 @@ final class AppModel: ObservableObject {
         isWorkspacePersistenceEnabled = shouldEnableWorkspacePersistence
         didFinishInitializing = true
         normalizeSelection()
+        pruneDetachedBuffers()
         migratePersistedCredentialsToKeychainIfNeeded()
         platformNotifications.requestAuthorization()
         if shouldConnectAutoConnectNetworks {
@@ -512,6 +513,17 @@ final class AppModel: ObservableObject {
 
     func closeDetachedBuffer(_ detached: DetachedBuffer) {
         workspaceLayout.detachedBuffers.removeAll { $0 == detached }
+    }
+
+    func restoreDetachedBufferScene(_ detached: DetachedBuffer) {
+        guard buffer(for: detached) != nil else {
+            pruneDetachedBuffers()
+            return
+        }
+
+        if !workspaceLayout.detachedBuffers.contains(detached) {
+            workspaceLayout.detachedBuffers.append(detached)
+        }
     }
 
     func selectDetachedBuffer(_ detached: DetachedBuffer) {
@@ -1312,6 +1324,10 @@ final class AppModel: ObservableObject {
 
         let network = networks[0]
         selection = BufferSelection(networkID: network.id, bufferID: network.buffers.first?.id)
+    }
+
+    private func pruneDetachedBuffers() {
+        workspaceLayout.detachedBuffers.removeAll { buffer(for: $0) == nil }
     }
 
     private func persistWorkspace() {

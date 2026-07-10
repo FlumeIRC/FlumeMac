@@ -210,9 +210,10 @@ private struct FlexibleWorkspaceView: View {
 
 private struct CompactWorkspaceView: View {
     @EnvironmentObject private var model: AppModel
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             NetworkSidebar()
                 .navigationSplitViewColumnWidth(min: 168, ideal: CGFloat(model.workspaceLayout.networkColumnWidth), max: 320)
         } content: {
@@ -229,6 +230,41 @@ private struct CompactWorkspaceView: View {
                 }
         }
         .navigationSplitViewStyle(.balanced)
+        .onAppear {
+            syncColumnVisibility()
+        }
+        .onChange(of: model.workspaceLayout.presentation) { _, _ in
+            syncColumnVisibility()
+        }
+        .onChange(of: model.workspaceLayout.networkPaneMode) { _, _ in
+            syncColumnVisibility()
+        }
+        .onChange(of: model.workspaceLayout.showsBuffers) { _, _ in
+            syncColumnVisibility()
+        }
+    }
+
+    private func syncColumnVisibility() {
+        switch model.workspaceLayout.presentation {
+        case .focus:
+            columnVisibility = .detailOnly
+        case .expanded:
+            if !model.workspaceLayout.showsBuffers {
+                columnVisibility = .detailOnly
+            } else if model.workspaceLayout.networkPaneMode == .hidden {
+                columnVisibility = .doubleColumn
+            } else {
+                columnVisibility = .all
+            }
+        case .compact:
+            if !model.workspaceLayout.showsBuffers {
+                columnVisibility = .detailOnly
+            } else if model.workspaceLayout.networkPaneMode == .hidden {
+                columnVisibility = .doubleColumn
+            } else {
+                columnVisibility = .automatic
+            }
+        }
     }
 }
 

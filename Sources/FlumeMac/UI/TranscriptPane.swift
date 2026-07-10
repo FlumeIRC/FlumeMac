@@ -70,9 +70,9 @@ struct DetachedBufferWindow: View {
                 ContentUnavailableView("Buffer Unavailable", systemImage: "macwindow")
             }
         }
-        .onDisappear {
+        .onAppear {
             if let detached {
-                model.closeDetachedBuffer(detached)
+                model.restoreDetachedBufferScene(detached)
             }
         }
     }
