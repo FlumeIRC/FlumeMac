@@ -1180,6 +1180,34 @@ final class AppModel: ObservableObject {
         )
     }
 
+    func applyChannelModeChanges(_ changes: [ChannelModeChange], networkID: IRCNetwork.ID, bufferID: IRCBuffer.ID) {
+        guard
+            let network = networks.first(where: { $0.id == networkID }),
+            let buffer = buffer(networkID: networkID, bufferID: bufferID),
+            buffer.kind == .channel,
+            let session = sessions[network.id]
+        else {
+            appendServerMessage("Not connected.", networkID: networkID)
+            return
+        }
+
+        let normalizedChanges = changes.filter { !$0.mode.isEmpty }
+        guard !normalizedChanges.isEmpty else {
+            return
+        }
+
+        for change in normalizedChanges {
+            let sign = change.isEnabled ? "+" : "-"
+            sendModeChange(
+                channel: buffer.name,
+                mode: "\(sign)\(change.mode)",
+                arguments: change.argument.map { [$0] } ?? [],
+                networkID: networkID,
+                session: session
+            )
+        }
+    }
+
     private func sendTopicRequest(channel: String, session: IRCSession) {
         Task { [session] in
             try? await session.sendCommand("TOPIC", parameters: [channel])
@@ -2642,6 +2670,12 @@ final class AppModel: ObservableObject {
     private static func statusChannel() -> IRCBuffer {
         IRCBuffer(kind: .status, name: "Status", topic: "Connection and server messages.", messages: [], members: [])
     }
+}
+
+struct ChannelModeChange: Equatable, Sendable {
+    var mode: String
+    var isEnabled: Bool
+    var argument: String?
 }
 
 private extension IRCMessage {

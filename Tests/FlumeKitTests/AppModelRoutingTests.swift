@@ -406,3 +406,23 @@ func appModelRoutesWhoisOutputIntoQueryBuffer() throws {
     #expect(query.messages.contains { $0.body == "End of WHOIS" })
     #expect(status.messages.contains { $0.body.contains("[WHOIS alice]") })
 }
+
+@Test
+@MainActor
+func appModelReportsDisconnectedChannelModeChanges() throws {
+    let fixture = makeRoutingModel()
+    let primary = try network(fixture.primaryID, in: fixture.model)
+    let swiftBuffer = try buffer("#swift", in: primary)
+
+    fixture.model.applyChannelModeChanges(
+        [
+            ChannelModeChange(mode: "i", isEnabled: true),
+            ChannelModeChange(mode: "k", isEnabled: true, argument: "secret")
+        ],
+        networkID: fixture.primaryID,
+        bufferID: swiftBuffer.id
+    )
+
+    let status = try buffer("Status", in: try network(fixture.primaryID, in: fixture.model))
+    #expect(status.messages.last?.body == "Not connected.")
+}
