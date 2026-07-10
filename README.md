@@ -145,6 +145,9 @@ Alias templates support `$*` or `{args}` placeholders. If no placeholder is pres
   - `event.drop()`, `event.highlight()`, `event.command(raw)`, and `event.reply(text)`
   - `console.log(...)` output routed into the script console
   - constrained `keychain.get(name)` access using per-script allowlists
+  - bounded execution with timeout logging and output suppression after deadline expiry
+  - import/export of combined scripts and hooks as JSON
+  - permission review summaries for scope, events, and script-secret access
   - in-editor API reference and insertable examples
   - outbound command cap per script/event to prevent accidental command floods
 
@@ -192,6 +195,5 @@ The app should split into four main layers:
 ## Next Steps
 
 1. Add live smoke testing notes/matrix for Libera, OFTC, and an Ergo test server.
-2. Harden the JavaScriptCore runtime with execution timeouts, script import/export, and stronger permission review UX.
-3. Add persistence controls for clearing scrollback and exporting/importing workspace state.
-4. Add per-network identity profiles and TLS/certificate controls.
+2. Add persistence controls for clearing scrollback and exporting/importing workspace state.
+3. Add per-network identity profiles and TLS/certificate controls.

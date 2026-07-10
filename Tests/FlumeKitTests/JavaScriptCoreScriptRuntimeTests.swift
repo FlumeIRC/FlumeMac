@@ -117,3 +117,52 @@ func javaScriptRuntimeCapsOutboundCommandsPerScript() {
     #expect(decision.outboundCommands.last == "NOTICE alice :7")
     #expect(decision.consoleLines == ["[noisy] Outbound command limit reached; additional commands were ignored."])
 }
+
+@Test
+func javaScriptRuntimeStopsReportingAfterTimeout() {
+    let script = ScriptDefinition(
+        name: "slow",
+        isEnabled: true,
+        subscribedEvents: [.privmsg],
+        rules: [],
+        source: """
+        on("privmsg", event => {
+          const start = Date.now()
+          while (Date.now() - start < 100) {}
+          console.log("too late")
+          event.command("NOTICE " + event.sender + " :late")
+        })
+        """
+    )
+    let runtime = JavaScriptCoreScriptRuntime(executionTimeout: 0.01)
+    let decision = runtime.evaluateSync(context(), scripts: [script])
+
+    #expect(decision.shouldDisplay)
+    #expect(decision.consoleLines.contains { $0.contains("Script timed out after 0.010 seconds.") })
+    #expect(!decision.consoleLines.contains { $0.contains("too late") })
+    #expect(decision.outboundCommands.isEmpty)
+}
+
+@Test
+func automationArchiveRoundTripsScriptsAndHooks() throws {
+    let archive = AutomationArchive(
+        scripts: [
+            ScriptDefinition(
+                name: "archive",
+                isEnabled: true,
+                subscribedEvents: [.privmsg],
+                rules: [ScriptRule(match: .contains("hi"), action: .highlight)],
+                source: "on('privmsg', event => event.highlight())",
+                allowedKeychainSecrets: ["api-token"]
+            )
+        ],
+        hooks: [
+            HookDefinition(name: "notify", isEnabled: false, commandTemplate: "NOTICE {sender} :matched")
+        ]
+    )
+
+    let data = try JSONEncoder().encode(archive)
+    let decoded = try JSONDecoder().decode(AutomationArchive.self, from: data)
+
+    #expect(decoded == archive)
+}

@@ -1,5 +1,7 @@
+import Foundation
 import FlumeKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ScriptEditorSheet: View {
     @EnvironmentObject private var model: AppModel
@@ -8,6 +10,10 @@ struct ScriptEditorSheet: View {
     @State private var drafts: [ScriptDraft]
     @State private var hookDrafts: [HookDraft]
     @State private var selection: ScriptDraft.ID?
+    @State private var exportDocument = AutomationArchiveDocument(archive: AutomationArchive())
+    @State private var isImporting = false
+    @State private var isExporting = false
+    @State private var importErrorMessage: String?
 
     init(scripts: [ScriptDefinition], hooks: [HookDefinition]) {
         let drafts = scripts.map(ScriptDraft.init)
@@ -39,6 +45,34 @@ struct ScriptEditorSheet: View {
         }
         .frame(width: 860, height: 620)
         .background(theme.transcriptTint.opacity(0.98))
+        .fileImporter(
+            isPresented: $isImporting,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            handleImport(result)
+        }
+        .fileExporter(
+            isPresented: $isExporting,
+            document: exportDocument,
+            contentType: .json,
+            defaultFilename: "FlumeAutomation"
+        ) { result in
+            if case .failure(let error) = result {
+                importErrorMessage = error.localizedDescription
+            }
+        }
+        .alert(
+            "Import Failed",
+            isPresented: Binding(
+                get: { importErrorMessage != nil },
+                set: { if !$0 { importErrorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importErrorMessage ?? "")
+        }
     }
 
     private var header: some View {
@@ -57,6 +91,20 @@ struct ScriptEditorSheet: View {
                 addScript()
             } label: {
                 Label("Add", systemImage: "plus")
+            }
+            .buttonStyle(.borderless)
+
+            Button {
+                isImporting = true
+            } label: {
+                Label("Import", systemImage: "square.and.arrow.down")
+            }
+            .buttonStyle(.borderless)
+
+            Button {
+                prepareExport()
+            } label: {
+                Label("Export", systemImage: "square.and.arrow.up")
             }
             .buttonStyle(.borderless)
 
@@ -126,6 +174,7 @@ struct ScriptEditorSheet: View {
                 VStack(alignment: .leading, spacing: 22) {
                     ScriptDetailEditor(draft: $drafts[index], networks: model.networks)
                     ScriptKeychainSecretEditor()
+                    ScriptPermissionSummary(draft: drafts[index], networkName: permissionNetworkName(for: drafts[index]))
                     HookDefinitionsEditor(hooks: $hookDrafts)
                 }
                 .padding(18)
@@ -177,6 +226,40 @@ struct ScriptEditorSheet: View {
 
         drafts.removeAll { $0.id == selection }
         self.selection = drafts.first?.id
+    }
+
+    private func prepareExport() {
+        exportDocument = AutomationArchiveDocument(
+            archive: AutomationArchive(
+                scripts: drafts.map(\.definition),
+                hooks: hookDrafts.map(\.definition)
+            )
+        )
+        isExporting = true
+    }
+
+    private func handleImport(_ result: Result<[URL], Error>) {
+        do {
+            guard let url = try result.get().first else {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            let data = try Data(contentsOf: url)
+            let archive = try JSONDecoder.scriptAutomation.decode(AutomationArchive.self, from: data)
+            drafts = archive.scripts.map(ScriptDraft.init)
+            hookDrafts = archive.hooks.map(HookDraft.init)
+            selection = drafts.first?.id
+        } catch {
+            importErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func permissionNetworkName(for draft: ScriptDraft) -> String {
+        switch draft.scope {
+        case .global:
+            "All networks"
+        case .channel(let networkID, _):
+            model.networks.first { $0.id == networkID }?.name ?? "Selected network"
+        }
     }
 }
 
@@ -493,6 +576,84 @@ private struct ScriptKeychainSecretEditor: View {
     }
 }
 
+private struct ScriptPermissionSummary: View {
+    var draft: ScriptDraft
+    var networkName: String
+
+    private var allowedSecrets: [String] {
+        draft.definition.allowedKeychainSecrets.sorted()
+    }
+
+    private var eventNames: String {
+        draft.subscribedEvents.map(\.title).sorted().joined(separator: ", ")
+    }
+
+    private var scopeText: String {
+        switch draft.scope {
+        case .global:
+            "Global"
+        case .channel:
+            "Channel-specific"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Permission Review")
+            Text("This script runs in \(networkName) and only gets the capabilities listed here.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(alignment: .top, spacing: 10) {
+                permissionChip(label: "Scope", value: scopeText)
+                permissionChip(label: "Events", value: eventNames)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Keychain access")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                if allowedSecrets.isEmpty {
+                    Text("No script secrets are granted.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 6) {
+                        ForEach(allowedSecrets, id: \.self) { secret in
+                            Text(secret)
+                                .font(.system(size: 11, weight: .semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(.black.opacity(0.18), in: Capsule())
+                        }
+                    }
+                }
+
+                Text("IRC server passwords and SASL credentials stay isolated from scripts.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(.black.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func permissionChip(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
 private struct HookDefinitionsEditor: View {
     @Binding var hooks: [HookDraft]
 
@@ -638,6 +799,26 @@ private struct HookDraft: Identifiable, Equatable {
     }
 }
 
+private struct AutomationArchiveDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+
+    var archive: AutomationArchive
+
+    init(archive: AutomationArchive) {
+        self.archive = archive
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        let data = configuration.file.regularFileContents ?? Data()
+        archive = try JSONDecoder.scriptAutomation.decode(AutomationArchive.self, from: data)
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        let data = try JSONEncoder.scriptAutomation.encode(archive)
+        return .init(regularFileWithContents: data)
+    }
+}
+
 private struct ScriptRuleDraft: Identifiable, Equatable {
     var id: UUID
     var matchKind: ScriptMatchDraftKind
@@ -766,5 +947,19 @@ private extension ScriptEventKind {
         case .part: "Parts"
         case .quit: "Quits"
         }
+    }
+}
+
+private extension JSONDecoder {
+    static var scriptAutomation: JSONDecoder {
+        JSONDecoder()
+    }
+}
+
+private extension JSONEncoder {
+    static var scriptAutomation: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return encoder
     }
 }

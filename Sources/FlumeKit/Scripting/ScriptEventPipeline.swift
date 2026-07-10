@@ -155,6 +155,16 @@ public struct HookDefinition: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+public struct AutomationArchive: Codable, Hashable, Sendable {
+    public var scripts: [ScriptDefinition]
+    public var hooks: [HookDefinition]
+
+    public init(scripts: [ScriptDefinition] = [], hooks: [HookDefinition] = []) {
+        self.scripts = scripts
+        self.hooks = hooks
+    }
+}
+
 public enum ScriptMatch: Codable, Hashable, Sendable {
     case contains(String)
     case prefix(String)

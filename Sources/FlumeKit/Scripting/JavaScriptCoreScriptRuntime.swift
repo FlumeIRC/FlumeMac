@@ -3,11 +3,17 @@ import JavaScriptCore
 
 public struct JavaScriptCoreScriptRuntime: ScriptRuntime {
     public static let maximumOutboundCommandsPerScript = 8
+    public static let defaultExecutionTimeout: TimeInterval = 0.1
 
     private let secretProvider: (any ScriptSecretProvider)?
+    private let executionTimeout: TimeInterval
 
-    public init(secretProvider: (any ScriptSecretProvider)? = nil) {
+    public init(
+        secretProvider: (any ScriptSecretProvider)? = nil,
+        executionTimeout: TimeInterval = Self.defaultExecutionTimeout
+    ) {
         self.secretProvider = secretProvider
+        self.executionTimeout = executionTimeout
     }
 
     public func evaluate(_ event: ScriptEventContext, scripts: [ScriptDefinition]) async -> ScriptRuntimeDecision {
@@ -37,35 +43,43 @@ public struct JavaScriptCoreScriptRuntime: ScriptRuntime {
             return ScriptRuntimeDecision(consoleLines: ["[\(script.name)] JavaScriptCore context unavailable."])
         }
 
-        context.exceptionHandler = { _, exception in
-            state.log("Exception: \(exception?.toString() ?? "unknown JavaScript error")")
+        let workItem = DispatchWorkItem {
+            context.exceptionHandler = { _, exception in
+                state.log("Exception: \(exception?.toString() ?? "unknown JavaScript error")")
+            }
+
+            installConsole(in: context, state: state)
+            installKeychain(in: context, script: script, state: state)
+
+            let eventObject = ScriptEventObject(context: event, state: state)
+            context.setObject(eventObject, forKeyedSubscript: "__flumeEvent" as NSString)
+
+            let onBlock: @convention(block) (JSValue, JSValue) -> Void = { eventNames, handler in
+                guard handler.isObject else {
+                    state.log("on(...) ignored because handler is not a function.")
+                    return
+                }
+                guard matches(event.eventKind.rawValue, eventNames: eventNames) else {
+                    return
+                }
+                handler.call(withArguments: [eventObject])
+            }
+            context.setObject(onBlock, forKeyedSubscript: "on" as NSString)
+
+            context.evaluateScript(script.source, withSourceURL: URL(fileURLWithPath: "\(script.name).js"))
         }
 
-        installConsole(in: context, state: state)
-        installKeychain(in: context, script: script, state: state)
-
-        let eventObject = ScriptEventObject(context: event, state: state)
-        context.setObject(eventObject, forKeyedSubscript: "__flumeEvent" as NSString)
-
-        let onBlock: @convention(block) (JSValue, JSValue) -> Void = { eventNames, handler in
-            guard handler.isObject else {
-                state.log("on(...) ignored because handler is not a function.")
-                return
-            }
-            guard matches(event.eventKind.rawValue, eventNames: eventNames) else {
-                return
-            }
-            handler.call(withArguments: [eventObject])
+        DispatchQueue.global(qos: .userInitiated).async(execute: workItem)
+        if workItem.wait(timeout: .now() + executionTimeout) == .timedOut {
+            state.markTimedOut(after: executionTimeout)
         }
-        context.setObject(onBlock, forKeyedSubscript: "on" as NSString)
 
-        context.evaluateScript(script.source, withSourceURL: URL(fileURLWithPath: "\(script.name).js"))
-
+        let snapshot = state.snapshot()
         return ScriptRuntimeDecision(
-            shouldDisplay: !state.didDrop,
-            highlights: state.didHighlight ? [script.name] : [],
-            consoleLines: state.consoleLines,
-            outboundCommands: Array(state.outboundCommands.prefix(Self.maximumOutboundCommandsPerScript))
+            shouldDisplay: !snapshot.didDrop,
+            highlights: snapshot.didHighlight ? [script.name] : [],
+            consoleLines: snapshot.consoleLines,
+            outboundCommands: Array(snapshot.outboundCommands.prefix(Self.maximumOutboundCommandsPerScript))
         )
     }
 
@@ -141,11 +155,11 @@ private final class ScriptEventObject: NSObject, ScriptEventObjectExport {
     }
 
     func drop() {
-        state.didDrop = true
+        state.drop()
     }
 
     func highlight() {
-        state.didHighlight = true
+        state.highlight()
     }
 
     func command(_ rawCommand: String) {
@@ -153,10 +167,9 @@ private final class ScriptEventObject: NSObject, ScriptEventObjectExport {
         guard !command.isEmpty else {
             return
         }
-        guard state.canAppendOutboundCommand else {
+        guard state.appendOutboundCommand(command) else {
             return
         }
-        state.outboundCommands.append(command)
     }
 
     func reply(_ text: String) {
@@ -164,37 +177,95 @@ private final class ScriptEventObject: NSObject, ScriptEventObjectExport {
         guard !body.isEmpty, !sender.isEmpty, sender != "server" else {
             return
         }
-        guard state.canAppendOutboundCommand else {
+        guard state.appendOutboundCommand("PRIVMSG \(sender) :\(body)") else {
             return
         }
-        state.outboundCommands.append("PRIVMSG \(sender) :\(body)")
     }
 }
 
 private final class ScriptRuntimeState {
     let scriptName: String
-    var didDrop = false
-    var didHighlight = false
-    var consoleLines: [String] = []
-    var outboundCommands: [String] = []
+    private let lock = NSLock()
+    private var didDrop = false
+    private var didHighlight = false
+    private var consoleLines: [String] = []
+    private var outboundCommands: [String] = []
     private var didLogOutboundLimit = false
+    private var didTimeout = false
 
     init(scriptName: String) {
         self.scriptName = scriptName
     }
 
-    var canAppendOutboundCommand: Bool {
-        if outboundCommands.count < JavaScriptCoreScriptRuntime.maximumOutboundCommandsPerScript {
-            return true
+    func drop() {
+        lock.withLock {
+            guard !didTimeout else {
+                return
+            }
+            didDrop = true
         }
-        if !didLogOutboundLimit {
-            didLogOutboundLimit = true
-            log("Outbound command limit reached; additional commands were ignored.")
+    }
+
+    func highlight() {
+        lock.withLock {
+            guard !didTimeout else {
+                return
+            }
+            didHighlight = true
         }
-        return false
+    }
+
+    func appendOutboundCommand(_ command: String) -> Bool {
+        lock.withLock {
+            guard !didTimeout else {
+                return false
+            }
+            if outboundCommands.count < JavaScriptCoreScriptRuntime.maximumOutboundCommandsPerScript {
+                outboundCommands.append(command)
+                return true
+            }
+            if !didLogOutboundLimit {
+                didLogOutboundLimit = true
+                consoleLines.append("[\(scriptName)] Outbound command limit reached; additional commands were ignored.")
+            }
+            return false
+        }
     }
 
     func log(_ line: String) {
-        consoleLines.append("[\(scriptName)] \(line)")
+        lock.withLock {
+            guard !didTimeout else {
+                return
+            }
+            consoleLines.append("[\(scriptName)] \(line)")
+        }
+    }
+
+    func markTimedOut(after seconds: TimeInterval) {
+        lock.withLock {
+            guard !didTimeout else {
+                return
+            }
+            didTimeout = true
+            consoleLines.append("[\(scriptName)] Script timed out after \(Self.formatTimeout(seconds)) seconds.")
+        }
+    }
+
+    func snapshot() -> (didDrop: Bool, didHighlight: Bool, consoleLines: [String], outboundCommands: [String]) {
+        lock.withLock {
+            (didDrop, didHighlight, consoleLines, outboundCommands)
+        }
+    }
+    private static func formatTimeout(_ seconds: TimeInterval) -> String {
+        let rounded = (seconds * 1000).rounded(.toNearestOrAwayFromZero) / 1000
+        return String(format: "%.3f", rounded)
+    }
+}
+
+private extension NSLock {
+    func withLock<T>(_ body: () -> T) -> T {
+        lock()
+        defer { unlock() }
+        return body()
     }
 }
