@@ -7,10 +7,12 @@ struct NotificationSettingsSheet: View {
     @Environment(\.flumeTheme) private var theme
 
     @State private var settings: NotificationSettings
+    private let networks: [IRCNetwork]
     @State private var keywordText: String
     @State private var mutedSenderText: String
 
-    init(settings: NotificationSettings) {
+    init(settings: NotificationSettings, networks: [IRCNetwork]) {
+        self.networks = networks
         _settings = State(initialValue: settings)
         _keywordText = State(initialValue: settings.keywords.joined(separator: ", "))
         _mutedSenderText = State(initialValue: settings.mutedSenders.joined(separator: ", "))
@@ -63,6 +65,26 @@ struct NotificationSettingsSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+
+                Section("Channel Overrides") {
+                    if channelRows.isEmpty {
+                        Text("Join or add channels to configure per-channel notification behavior.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(channelRows) { row in
+                            Picker(row.title, selection: channelModeBinding(networkID: row.networkID, bufferID: row.bufferID)) {
+                                ForEach(ChannelNotificationMode.allCases, id: \.self) { mode in
+                                    Text(mode.title).tag(mode)
+                                }
+                            }
+                        }
+                    }
+
+                    Text("Muted channels still receive messages, but they do not increment unread counts or trigger highlights.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             .formStyle(.grouped)
             .padding(20)
@@ -96,6 +118,28 @@ struct NotificationSettingsSheet: View {
         dismiss()
     }
 
+    private var channelRows: [ChannelNotificationRow] {
+        networks.flatMap { network in
+            network.buffers
+                .filter { $0.kind == .channel }
+                .map { buffer in
+                    ChannelNotificationRow(
+                        networkID: network.id,
+                        bufferID: buffer.id,
+                        title: "\(network.name) — \(buffer.name)"
+                    )
+                }
+        }
+    }
+
+    private func channelModeBinding(networkID: IRCNetwork.ID, bufferID: IRCBuffer.ID) -> Binding<ChannelNotificationMode> {
+        Binding {
+            settings.channelMode(networkID: networkID, bufferID: bufferID)
+        } set: { mode in
+            settings.setChannelMode(mode, networkID: networkID, bufferID: bufferID)
+        }
+    }
+
     private func parsedList(_ text: String) -> [String] {
         var seen = Set<String>()
         return text
@@ -109,5 +153,15 @@ struct NotificationSettingsSheet: View {
                 }
                 return normalized
             }
+    }
+}
+
+private struct ChannelNotificationRow: Identifiable {
+    var networkID: IRCNetwork.ID
+    var bufferID: IRCBuffer.ID
+    var title: String
+
+    var id: String {
+        "\(networkID.uuidString):\(bufferID.uuidString)"
     }
 }

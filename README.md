@@ -38,6 +38,11 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
 - Persisted filter scopes:
   - global across all networks and channels
   - one specific channel
+- Notification rules:
+  - global mention/direct-message/keyword highlighting
+  - muted senders
+  - per-channel overrides for default behavior, all messages, mentions only, or muted
+  - muted channels still receive transcript messages without unread/highlight noise
 - Script Keychain boundary:
   - named script secrets are stored in Keychain
   - scripts persist an explicit allowlist of readable secret names
@@ -99,6 +104,7 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - deterministic routing coverage for multi-network isolation and channel membership edge cases
   - CTCP request/reply display and common automatic replies
   - Unicode-safe 512-byte message splitting
+  - notification-aware unread/highlight routing
 - Native command palette:
   - `Command-K`
   - switch networks and buffers

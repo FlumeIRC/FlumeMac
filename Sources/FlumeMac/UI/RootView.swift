@@ -31,7 +31,7 @@ struct RootView: View {
                         .environmentObject(model)
                         .environment(\.flumeTheme, model.selectedTheme)
                 case .notificationSettings:
-                    NotificationSettingsSheet(settings: model.notificationSettings)
+                    NotificationSettingsSheet(settings: model.notificationSettings, networks: model.networks)
                         .environmentObject(model)
                         .environment(\.flumeTheme, model.selectedTheme)
                 case .topicEditor(let networkID, let bufferID):

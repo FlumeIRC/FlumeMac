@@ -1844,7 +1844,9 @@ final class AppModel: ObservableObject {
         message.isHighlighted = message.isHighlighted || notificationSettings.shouldHighlight(
             message: message,
             ownNickname: ownNickname,
-            bufferKind: bufferKind
+            bufferKind: bufferKind,
+            networkID: networkID,
+            bufferID: bufferID
         )
         if reconcileEchoMessage(message, networkIndex: networkIndex, bufferIndex: channelIndex) {
             return
@@ -1852,7 +1854,7 @@ final class AppModel: ObservableObject {
         networks[networkIndex].buffers[channelIndex].messages.append(message)
 
         let selected = selection.networkID == networkID && selection.bufferID == bufferID
-        if !selected {
+        if !selected, notificationSettings.shouldCountUnread(networkID: networkID, bufferID: bufferID) {
             networks[networkIndex].buffers[channelIndex].unreadCount += 1
             networks[networkIndex].unreadCount += 1
         }

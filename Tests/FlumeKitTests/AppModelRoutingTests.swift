@@ -237,3 +237,40 @@ func appModelAppliesJavaScriptRuntimeDropHighlightAndConsoleOutput() throws {
     #expect(highlighted.isHighlighted)
     #expect(status.messages.contains { $0.sender == "scripts" && $0.body == "[JS Moderation] saw alice" })
 }
+
+@Test
+@MainActor
+func appModelAppliesChannelNotificationOverridesToUnreadAndHighlights() throws {
+    let fixture = makeRoutingModel()
+    let primaryNetwork = try network(fixture.primaryID, in: fixture.model)
+    let swiftBuffer = try buffer("#swift", in: primaryNetwork)
+    let otherBuffer = try buffer("#other", in: primaryNetwork)
+    fixture.model.selection = BufferSelection(networkID: fixture.secondaryID, bufferID: nil)
+
+    var settings = NotificationSettings()
+    settings.setChannelMode(.muted, networkID: fixture.primaryID, bufferID: swiftBuffer.id)
+    settings.setChannelMode(.allMessages, networkID: fixture.primaryID, bufferID: otherBuffer.id)
+    fixture.model.notificationSettings = settings
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice@host PRIVMSG #swift :hello me"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice@host PRIVMSG #other :ordinary update"),
+        networkID: fixture.primaryID
+    )
+
+    let updatedNetwork = try network(fixture.primaryID, in: fixture.model)
+    let updatedSwift = try buffer("#swift", in: updatedNetwork)
+    let updatedOther = try buffer("#other", in: updatedNetwork)
+
+    #expect(updatedSwift.messages.last?.body == "hello me")
+    #expect(updatedSwift.messages.last?.isHighlighted == false)
+    #expect(updatedSwift.unreadCount == 0)
+
+    #expect(updatedOther.messages.last?.body == "ordinary update")
+    #expect(updatedOther.messages.last?.isHighlighted == true)
+    #expect(updatedOther.unreadCount == 1)
+    #expect(updatedNetwork.unreadCount == 1)
+}
