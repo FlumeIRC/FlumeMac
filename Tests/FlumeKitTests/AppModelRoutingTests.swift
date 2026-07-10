@@ -4,7 +4,9 @@ import FlumeKit
 @testable import FlumeMac
 
 @MainActor
-private func makeRoutingModel() -> (model: AppModel, primaryID: IRCNetwork.ID, secondaryID: IRCNetwork.ID) {
+private func makeRoutingModel(
+    platformNotifications: any PlatformNotificationDelivering = NoOpPlatformNotificationService()
+) -> (model: AppModel, primaryID: IRCNetwork.ID, secondaryID: IRCNetwork.ID) {
     let primaryID = UUID(uuidString: "00000000-0000-0000-0000-000000000101")!
     let secondaryID = UUID(uuidString: "00000000-0000-0000-0000-000000000202")!
 
@@ -66,9 +68,41 @@ private func makeRoutingModel() -> (model: AppModel, primaryID: IRCNetwork.ID, s
         networks: [primary, secondary],
         scripts: [],
         hooks: [],
+        platformNotifications: platformNotifications,
         enableWorkspacePersistence: false
     )
     return (model, primaryID, secondaryID)
+}
+
+private final class RecordingPlatformNotifications: PlatformNotificationDelivering, @unchecked Sendable {
+    struct Delivery: Equatable {
+        var title: String
+        var subtitle: String?
+        var body: String
+        var threadIdentifier: String
+    }
+
+    private let lock = NSLock()
+    private(set) var didRequestAuthorization = false
+    private var deliveries: [Delivery] = []
+
+    var recordedDeliveries: [Delivery] {
+        lock.withLock { deliveries }
+    }
+
+    func requestAuthorization() {
+        lock.withLock {
+            didRequestAuthorization = true
+        }
+    }
+
+    func deliver(title: String, subtitle: String?, body: String, threadIdentifier: String) {
+        lock.withLock {
+            deliveries.append(
+                Delivery(title: title, subtitle: subtitle, body: body, threadIdentifier: threadIdentifier)
+            )
+        }
+    }
 }
 
 private func parseIRC(_ line: String) throws -> RawIRCMessage {
@@ -273,4 +307,52 @@ func appModelAppliesChannelNotificationOverridesToUnreadAndHighlights() throws {
     #expect(updatedOther.messages.last?.isHighlighted == true)
     #expect(updatedOther.unreadCount == 1)
     #expect(updatedNetwork.unreadCount == 1)
+}
+
+@Test
+@MainActor
+func appModelDeliversPlatformNotificationsForEligibleHighlights() throws {
+    let notifications = RecordingPlatformNotifications()
+    let fixture = makeRoutingModel(platformNotifications: notifications)
+    fixture.model.selection = BufferSelection(networkID: fixture.secondaryID, bufferID: nil)
+    fixture.model.notificationSettings = NotificationSettings(keywords: ["alert"])
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice@host PRIVMSG #swift :alert from primary"),
+        networkID: fixture.primaryID
+    )
+
+    let delivery = try #require(notifications.recordedDeliveries.first)
+    #expect(notifications.didRequestAuthorization)
+    #expect(delivery.title == "alice in #swift")
+    #expect(delivery.subtitle == "Primary")
+    #expect(delivery.body == "alert from primary")
+    #expect(delivery.threadIdentifier.contains(fixture.primaryID.uuidString))
+}
+
+@Test
+@MainActor
+func appModelDoesNotDeliverPlatformNotificationsForMutedChannelsOrSelectedBuffers() throws {
+    let notifications = RecordingPlatformNotifications()
+    let fixture = makeRoutingModel(platformNotifications: notifications)
+    let primaryNetwork = try network(fixture.primaryID, in: fixture.model)
+    let swiftBuffer = try buffer("#swift", in: primaryNetwork)
+
+    fixture.model.selection = BufferSelection(networkID: fixture.secondaryID, bufferID: nil)
+    var settings = NotificationSettings(keywords: ["alert"])
+    settings.setChannelMode(.muted, networkID: fixture.primaryID, bufferID: swiftBuffer.id)
+    fixture.model.notificationSettings = settings
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice@host PRIVMSG #swift :alert but muted"),
+        networkID: fixture.primaryID
+    )
+
+    fixture.model.selection = BufferSelection(networkID: fixture.primaryID, bufferID: swiftBuffer.id)
+    fixture.model.notificationSettings = NotificationSettings(keywords: ["alert"])
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":alice!alice@host PRIVMSG #swift :alert but selected"),
+        networkID: fixture.primaryID
+    )
+
+    #expect(notifications.recordedDeliveries.isEmpty)
 }

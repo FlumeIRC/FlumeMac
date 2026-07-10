@@ -36,6 +36,7 @@ final class AppModel: ObservableObject {
     private let eventPipeline = ScriptEventPipeline()
     private let workspaceStore = LocalWorkspaceStore()
     private let credentialStore = NetworkCredentialStore()
+    private let platformNotifications: any PlatformNotificationDelivering
     private lazy var scriptRuntime = JavaScriptCoreScriptRuntime(secretProvider: credentialStore)
     private var sessions: [IRCNetwork.ID: IRCSession] = [:]
     private var sessionTasks: [IRCNetwork.ID: Task<Void, Never>] = [:]
@@ -61,6 +62,7 @@ final class AppModel: ObservableObject {
             notificationSettings: storedSnapshot?.notificationSettings ?? NotificationSettings(),
             commandAliases: storedSnapshot?.commandAliases ?? [:],
             workspaceLayout: storedSnapshot?.layout ?? .default,
+            platformNotifications: PlatformNotificationService(),
             connectAutoConnectNetworks: true,
             enableWorkspacePersistence: true
         )
@@ -76,6 +78,7 @@ final class AppModel: ObservableObject {
         notificationSettings initialNotificationSettings: NotificationSettings = NotificationSettings(),
         commandAliases initialCommandAliases: [String: String] = [:],
         workspaceLayout initialWorkspaceLayout: WorkspaceLayout = .default,
+        platformNotifications: any PlatformNotificationDelivering = NoOpPlatformNotificationService(),
         connectAutoConnectNetworks shouldConnectAutoConnectNetworks: Bool = false,
         enableWorkspacePersistence shouldEnableWorkspacePersistence: Bool = false
     ) {
@@ -91,6 +94,7 @@ final class AppModel: ObservableObject {
         scripts = initialScripts
         hooks = initialHooks
         notificationSettings = initialNotificationSettings
+        self.platformNotifications = platformNotifications
         presentedSheet = nil
         commandAliases = initialCommandAliases
         workspaceLayout = initialWorkspaceLayout
@@ -98,6 +102,7 @@ final class AppModel: ObservableObject {
         didFinishInitializing = true
         normalizeSelection()
         migratePersistedCredentialsToKeychainIfNeeded()
+        platformNotifications.requestAuthorization()
         if shouldConnectAutoConnectNetworks {
             connectAutoConnectNetworks()
         }
@@ -1858,6 +1863,35 @@ final class AppModel: ObservableObject {
             networks[networkIndex].buffers[channelIndex].unreadCount += 1
             networks[networkIndex].unreadCount += 1
         }
+        maybeDeliverPlatformNotification(
+            message: message,
+            network: networks[networkIndex],
+            buffer: networks[networkIndex].buffers[channelIndex],
+            wasSelected: selected
+        )
+    }
+
+    private func maybeDeliverPlatformNotification(
+        message: IRCMessage,
+        network: IRCNetwork,
+        buffer: IRCBuffer,
+        wasSelected: Bool
+    ) {
+        guard notificationSettings.isEnabled,
+              !wasSelected,
+              notificationSettings.shouldCountUnread(networkID: network.id, bufferID: buffer.id),
+              message.isHighlighted,
+              message.kind == .privmsg || message.kind == .action
+        else {
+            return
+        }
+
+        platformNotifications.deliver(
+            title: "\(message.sender) in \(buffer.name)",
+            subtitle: network.name,
+            body: message.body,
+            threadIdentifier: "\(network.id.uuidString):\(buffer.id.uuidString)"
+        )
     }
 
     private func evaluateScriptRuntime(
