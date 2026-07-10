@@ -318,6 +318,28 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func joinInvitedChannel(_ channel: String, networkID: IRCNetwork.ID? = nil) {
+        let targetNetworkID = networkID ?? selection.networkID
+        let channelName = normalizedChannelName(channel)
+        ensureChannel(named: channelName, networkID: targetNetworkID)
+        selectChannel(named: channelName, networkID: targetNetworkID)
+
+        guard let session = sessions[targetNetworkID] else {
+            appendServerMessage("Queued invite target \(channelName), but the network is disconnected.", networkID: targetNetworkID)
+            return
+        }
+
+        appendServerMessage("Joining invited channel \(channelName)...", networkID: targetNetworkID)
+        Task { [session] in
+            try? await session.sendCommand("JOIN", parameters: [channelName])
+        }
+    }
+
+    func dismissInvite(channel: String, sender: String, networkID: IRCNetwork.ID? = nil) {
+        let targetNetworkID = networkID ?? selection.networkID
+        appendServerMessage("Dismissed invite from \(sender) to \(channel).", networkID: targetNetworkID)
+    }
+
     func openQuery(with nick: String, networkID: IRCNetwork.ID? = nil) {
         let targetNetworkID = networkID ?? selection.networkID
         let trimmedNick = nick.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1324,9 +1346,7 @@ final class AppModel: ObservableObject {
         case .named("NOTICE"):
             routeChannelMessage(raw, kind: .notice, networkID: networkID)
         case .named("INVITE"):
-            let sender = raw.prefix?.nick ?? raw.prefix?.rawValue ?? "server"
-            let channel = raw.trailing ?? raw.parameters.dropFirst().first ?? "unknown"
-            appendServerMessage("\(sender) invited you to \(channel)", networkID: networkID, kind: .invite)
+            routeInvite(raw, networkID: networkID)
         case .named("JOIN"):
             routeJoin(raw, networkID: networkID)
         case .named("PART"):
@@ -1489,6 +1509,26 @@ final class AppModel: ObservableObject {
                 )
             )
         }
+    }
+
+    private func routeInvite(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
+        let sender = raw.prefix?.nick ?? raw.prefix?.rawValue ?? "server"
+        let channel = raw.trailing ?? raw.parameters.dropFirst().first ?? "unknown"
+        let bufferID = ensureStatusChannel(networkID: networkID)
+        appendMessage(
+            IRCMessage(
+                kind: .invite,
+                sender: sender,
+                body: "\(sender) invited you to \(channel)",
+                timestamp: timestamp(from: raw) ?? Date(),
+                clientOnlyTags: [
+                    "flume/invite-channel": channel,
+                    "flume/invite-sender": sender
+                ]
+            ),
+            networkID: networkID,
+            bufferID: bufferID
+        )
     }
 
     private func routeJoin(_ raw: RawIRCMessage, networkID: IRCNetwork.ID) {
@@ -1791,6 +1831,12 @@ final class AppModel: ObservableObject {
 
     private func appendWhoisLine(nick: String, body: String, networkID: IRCNetwork.ID) {
         appendServerMessage("[WHOIS \(nick)] \(body)", networkID: networkID)
+        ensureBuffer(named: nick, kind: .query, networkID: networkID)
+        appendMessage(
+            IRCMessage(kind: .serverNotice, sender: "whois", body: body, timestamp: Date()),
+            networkID: networkID,
+            bufferName: nick
+        )
     }
 
     private func append(_ message: IRCMessage) {

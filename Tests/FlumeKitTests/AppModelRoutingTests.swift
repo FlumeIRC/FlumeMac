@@ -356,3 +356,53 @@ func appModelDoesNotDeliverPlatformNotificationsForMutedChannelsOrSelectedBuffer
 
     #expect(notifications.recordedDeliveries.isEmpty)
 }
+
+@Test
+@MainActor
+func appModelRoutesInvitesAsActionableStatusMessages() throws {
+    let fixture = makeRoutingModel()
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":carol!carol@host INVITE me :#secret"),
+        networkID: fixture.primaryID
+    )
+
+    let status = try buffer("Status", in: try network(fixture.primaryID, in: fixture.model))
+    let invite = try #require(status.messages.last)
+
+    #expect(invite.kind == .invite)
+    #expect(invite.sender == "carol")
+    #expect(invite.body == "carol invited you to #secret")
+    #expect(invite.clientOnlyTags["flume/invite-channel"] == "#secret")
+    #expect(invite.clientOnlyTags["flume/invite-sender"] == "carol")
+}
+
+@Test
+@MainActor
+func appModelRoutesWhoisOutputIntoQueryBuffer() throws {
+    let fixture = makeRoutingModel()
+
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 311 me alice alice-user alice.host * :Alice Person"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 330 me alice alice-account :is logged in as"),
+        networkID: fixture.primaryID
+    )
+    fixture.model.handleRawMessageForTesting(
+        try parseIRC(":irc.primary.test 318 me alice :End of WHOIS"),
+        networkID: fixture.primaryID
+    )
+
+    let primary = try network(fixture.primaryID, in: fixture.model)
+    let query = try buffer("alice", in: primary)
+    let status = try buffer("Status", in: primary)
+
+    #expect(query.kind == .query)
+    #expect(query.messages.map(\.sender).allSatisfy { $0 == "whois" })
+    #expect(query.messages.contains { $0.body == "alice-user@alice.host - Alice Person" })
+    #expect(query.messages.contains { $0.body == "logged in as alice-account" })
+    #expect(query.messages.contains { $0.body == "End of WHOIS" })
+    #expect(status.messages.contains { $0.body.contains("[WHOIS alice]") })
+}

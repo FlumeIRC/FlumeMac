@@ -191,6 +191,27 @@ private struct MessageRow: View {
                     .textSelection(.enabled)
                     .foregroundStyle(message.kind == .notice ? .secondary : .primary)
 
+                if let inviteChannel = message.inviteChannel {
+                    HStack(spacing: 8) {
+                        Button {
+                            model.joinInvitedChannel(inviteChannel)
+                        } label: {
+                            Label("Join \(inviteChannel)", systemImage: "plus.message")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button {
+                            model.dismissInvite(channel: inviteChannel, sender: message.inviteSender ?? message.sender)
+                        } label: {
+                            Text("Dismiss")
+                        }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                    }
+                    .padding(.top, 3)
+                }
+
                 if let account = message.account, !account.isEmpty, account != "*" {
                     Text("@\(account)")
                         .font(.system(size: 10))
@@ -255,6 +276,14 @@ private struct MessageRow: View {
 }
 
 private extension IRCMessage {
+    var inviteChannel: String? {
+        clientOnlyTags["flume/invite-channel"]
+    }
+
+    var inviteSender: String? {
+        clientOnlyTags["flume/invite-sender"]
+    }
+
     var ircv3MetadataLine: String? {
         var parts: [String] = []
         if let label, !label.isEmpty {
