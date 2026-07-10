@@ -18,30 +18,12 @@ struct ChannelSidebar: View {
                 Spacer()
                 HStack(spacing: 8) {
                     if shouldOfferNetworkPaneRestore {
-                        Menu {
-                            Button("Show Network Pane") {
-                                showNetworkPane()
-                            }
-
-                            Button("Auto-Hide Network Pane") {
-                                model.workspaceLayout.networkPaneMode = .autoHide
-                                if model.workspaceLayout.presentation == .focus {
-                                    model.workspaceLayout.presentation = .expanded
-                                }
-                            }
-
-                            Divider()
-
-                            Button("Reset Layout") {
-                                model.resetWorkspaceLayout()
-                            }
-                        } label: {
-                            Image(systemName: "sidebar.left")
-                                .frame(width: 24, height: 24)
-                        }
-                        .menuStyle(.borderlessButton)
-                        .accessibilityLabel("Show Network Pane")
-                        .help("Network pane")
+                        NetworkPaneRecoveryMenu(
+                            mode: model.workspaceLayout.networkPaneMode,
+                            showNetworkPane: showNetworkPane,
+                            useAutoHide: useAutoHideNetworkPane,
+                            resetLayout: model.resetWorkspaceLayout
+                        )
                     }
 
                     Button {
@@ -144,6 +126,66 @@ struct ChannelSidebar: View {
         if model.workspaceLayout.presentation == .focus {
             model.workspaceLayout.presentation = .expanded
         }
+    }
+
+    private func useAutoHideNetworkPane() {
+        model.workspaceLayout.networkPaneMode = .autoHide
+        if model.workspaceLayout.presentation == .focus {
+            model.workspaceLayout.presentation = .expanded
+        }
+    }
+}
+
+private struct NetworkPaneRecoveryMenu: View {
+    var mode: NetworkPaneMode
+    var showNetworkPane: () -> Void
+    var useAutoHide: () -> Void
+    var resetLayout: () -> Void
+    @Environment(\.flumeTheme) private var theme
+
+    var body: some View {
+        Menu {
+            Button {
+                showNetworkPane()
+            } label: {
+                Label("Show Network Pane", systemImage: "sidebar.left")
+            }
+
+            Button {
+                useAutoHide()
+            } label: {
+                Label("Auto-Hide Network Pane", systemImage: "sidebar.left")
+            }
+
+            Divider()
+
+            Button {
+                resetLayout()
+            } label: {
+                Label("Reset Layout", systemImage: "arrow.counterclockwise")
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(mode == .autoHide ? "Auto" : "Networks")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background {
+                Capsule()
+                    .fill(theme.accent.opacity(0.14))
+                    .overlay {
+                        Capsule()
+                            .stroke(theme.accent.opacity(0.28), lineWidth: 1)
+                    }
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .accessibilityLabel("Network Pane Options")
+        .help("Network pane")
     }
 }
 

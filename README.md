@@ -26,6 +26,9 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - compact `NavigationSplitView` columns follow the selected layout mode
   - detached buffer scenes are value-based and retained in workspace layout for restoration
   - stale detached buffer references are pruned on launch
+- Hidden/auto-hidden network-pane recovery controls:
+  - slim edge rail for peeking/restoring the network pane
+  - compact channel-header menu for show, auto-hide, and reset actions
 - Multi-server, multi-buffer data model with distinct status, channel, and query buffers.
 - Local JSON persistence for networks, buffers, selected theme, aliases, scripts, and current selection.
 - Keychain storage for server/SASL passwords and script secrets; workspace JSON persists non-secret settings and per-script secret allowlists only.
@@ -189,7 +192,6 @@ The app should split into four main layers:
 ## Next Steps
 
 1. Add live smoke testing notes/matrix for Libera, OFTC, and an Ergo test server.
-2. Refine the hidden/auto-hidden network-pane recovery control so it fits the channel header without looking visually out of place.
-3. Harden the JavaScriptCore runtime with execution timeouts, script import/export, and stronger permission review UX.
-4. Add persistence controls for clearing scrollback and exporting/importing workspace state.
-5. Add per-network identity profiles and TLS/certificate controls.
+2. Harden the JavaScriptCore runtime with execution timeouts, script import/export, and stronger permission review UX.
+3. Add persistence controls for clearing scrollback and exporting/importing workspace state.
+4. Add per-network identity profiles and TLS/certificate controls.

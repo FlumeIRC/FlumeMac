@@ -127,31 +127,22 @@ private struct FlexibleWorkspaceView: View {
         ZStack(alignment: .leading) {
             Rectangle()
                 .fill(.clear)
-                .frame(width: 28)
+                .frame(width: 44)
                 .contentShape(Rectangle())
 
             Button {
                 revealOrRestoreNetworkPane()
             } label: {
-                Image(systemName: model.workspaceLayout.networkPaneMode == .autoHide ? "sidebar.left" : "sidebar.left")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(theme.accent)
-                    .frame(width: 24, height: 52)
-                    .background(
-                        Capsule()
-                            .fill(theme.sidebarTint.opacity(isHoveringRevealArea ? 0.82 : 0.58))
-                            .overlay {
-                                Capsule()
-                                    .stroke(theme.accent.opacity(isHoveringRevealArea ? 0.45 : 0.22), lineWidth: 1)
-                            }
-                    )
-                    .shadow(color: .black.opacity(0.22), radius: 8, x: 2, y: 0)
+                NetworkPaneEdgeHandle(
+                    mode: model.workspaceLayout.networkPaneMode,
+                    isExpanded: isHoveringRevealArea || model.workspaceLayout.networkPaneMode == .hidden
+                )
             }
             .buttonStyle(.plain)
-            .padding(.leading, 3)
-            .opacity(isHoveringRevealArea || model.workspaceLayout.networkPaneMode == .hidden ? 1 : 0.72)
+            .padding(.leading, 4)
+            .opacity(isHoveringRevealArea || model.workspaceLayout.networkPaneMode == .hidden ? 1 : 0.82)
         }
-        .frame(width: 32)
+        .frame(width: 46)
         .frame(maxHeight: .infinity, alignment: .leading)
         .zIndex(3)
         .onHover { isInside in
@@ -205,6 +196,45 @@ private struct FlexibleWorkspaceView: View {
         withAnimation(.easeIn(duration: 0.16)) {
             showsAutoHiddenNetworkPane = false
         }
+    }
+}
+
+private struct NetworkPaneEdgeHandle: View {
+    var mode: NetworkPaneMode
+    var isExpanded: Bool
+    @Environment(\.flumeTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(theme.accent.opacity(isExpanded ? 0.78 : 0.44))
+                .frame(width: 4, height: 52)
+
+            if isExpanded {
+                Label(mode == .autoHide ? "Peek Networks" : "Show Networks", systemImage: "sidebar.left")
+                    .font(.system(size: 11, weight: .semibold))
+                    .labelStyle(.titleAndIcon)
+                    .lineLimit(1)
+                    .padding(.vertical, 8)
+                    .padding(.trailing, 12)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+        }
+        .foregroundStyle(theme.accent)
+        .padding(.leading, 2)
+        .background {
+            Capsule()
+                .fill(theme.sidebarTint.opacity(isExpanded ? 0.82 : 0.0))
+                .overlay {
+                    if isExpanded {
+                        Capsule()
+                            .stroke(theme.accent.opacity(0.22), lineWidth: 1)
+                    }
+                }
+        }
+        .shadow(color: .black.opacity(isExpanded ? 0.22 : 0), radius: 10, x: 4, y: 0)
+        .animation(.easeOut(duration: 0.16), value: isExpanded)
+        .accessibilityLabel(mode == .autoHide ? "Peek Network Pane" : "Show Network Pane")
     }
 }
 
