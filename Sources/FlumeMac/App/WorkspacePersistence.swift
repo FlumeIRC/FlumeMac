@@ -1,5 +1,7 @@
 import Foundation
 import FlumeKit
+import SwiftUI
+import UniformTypeIdentifiers
 
 struct WorkspaceSnapshot: Codable, Sendable {
     var networks: [IRCNetwork]
@@ -11,6 +13,34 @@ struct WorkspaceSnapshot: Codable, Sendable {
     var notificationSettings: NotificationSettings?
     var commandAliases: [String: String]
     var layout: WorkspaceLayout?
+}
+
+extension WorkspaceSnapshot {
+    func normalizedForRuntime() -> WorkspaceSnapshot {
+        var snapshot = self
+        snapshot.networks = snapshot.networks.map { network in
+            var network = network
+            network.connectionState = .disconnected
+            network.serverFeatures = IRCServerFeatures()
+            network.capabilityProfile = network.serverConfiguration.map {
+                IRCCapabilityProfile(requested: $0.requestedCapabilities)
+            } ?? IRCCapabilityProfile()
+            for bufferIndex in network.buffers.indices where network.buffers[bufferIndex].kind == .channel {
+                network.buffers[bufferIndex].isJoined = false
+                network.buffers[bufferIndex].members = []
+            }
+            return network
+        }
+        return snapshot
+    }
+
+    static func decode(from data: Data) throws -> WorkspaceSnapshot {
+        try JSONDecoder.flume.decode(WorkspaceSnapshot.self, from: data)
+    }
+
+    func encodedData() throws -> Data {
+        try JSONEncoder.flume.encode(self)
+    }
 }
 
 struct LocalWorkspaceStore: Sendable {
@@ -29,29 +59,35 @@ struct LocalWorkspaceStore: Sendable {
         }
 
         let data = try Data(contentsOf: fileURL)
-        var snapshot = try JSONDecoder.flume.decode(WorkspaceSnapshot.self, from: data)
-        snapshot.networks = snapshot.networks.map { network in
-            var network = network
-            network.connectionState = .disconnected
-            network.serverFeatures = IRCServerFeatures()
-            network.capabilityProfile = network.serverConfiguration.map {
-                IRCCapabilityProfile(requested: $0.requestedCapabilities)
-            } ?? IRCCapabilityProfile()
-            for bufferIndex in network.buffers.indices where network.buffers[bufferIndex].kind == .channel {
-                network.buffers[bufferIndex].isJoined = false
-                network.buffers[bufferIndex].members = []
-            }
-            return network
-        }
-        return snapshot
+        return try WorkspaceSnapshot.decode(from: data).normalizedForRuntime()
     }
 
     func save(_ snapshot: WorkspaceSnapshot) throws {
         let directoryURL = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
-        let data = try JSONEncoder.flume.encode(snapshot)
+        let data = try snapshot.encodedData()
         try data.write(to: fileURL, options: [.atomic])
+    }
+}
+
+struct WorkspaceSnapshotDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+
+    var snapshot: WorkspaceSnapshot
+
+    init(snapshot: WorkspaceSnapshot) {
+        self.snapshot = snapshot
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        let data = configuration.file.regularFileContents ?? Data()
+        snapshot = try WorkspaceSnapshot.decode(from: data)
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        let data = try snapshot.encodedData()
+        return .init(regularFileWithContents: data)
     }
 }
 

@@ -31,7 +31,10 @@ FlumeMac is a native macOS and iPadOS IRC client in development. It is focused o
   - compact channel-header menu for show, auto-hide, and reset actions
 - Multi-server, multi-buffer data model with distinct status, channel, and query buffers.
 - Local JSON persistence for networks, buffers, selected theme, aliases, scripts, and current selection.
+- Workspace controls for clearing scrollback and importing/exporting workspace JSON.
 - Keychain storage for server/SASL passwords and script secrets; workspace JSON persists non-secret settings and per-script secret allowlists only.
+- Per-network identity profiles for switching nickname, username, real name, and SASL account settings.
+- TLS certificate policy controls for system trust, pinned leaf SHA-256 certificates, and explicitly allowed untrusted certificates.
 - Theme presets inspired by native command-palette tools: restrained tinting, vibrancy, dark materials, and fast controls.
 - Initial script/event pipeline for filtering and reacting to:
   - `privmsg`
@@ -183,6 +186,18 @@ Workspace state is saved as JSON under:
 ~/Library/Application Support/FlumeMac/workspace.json
 ```
 
+## Live Smoke Testing Matrix
+
+Live network checks should use throwaway nicknames and channels owned by the tester.
+
+| Network | Server | Focus | Pass Criteria |
+| --- | --- | --- | --- |
+| Libera.Chat | `irc.libera.chat:6697` | TLS, stable IRCv3 capabilities, NickServ/SASL, channel membership | Connects with system-trusted TLS, negotiates stable requested capabilities, joins an owned test channel, sends/receives `PRIVMSG`, receives JOIN/PART/QUIT/NICK updates, and routes WHOIS output to the query buffer. |
+| OFTC | `irc.oftc.net:6697` | TLS, capability variance, channel/user routing | Connects with system-trusted TLS, handles missing or rejected capabilities without blocking registration, joins an owned test channel, sends/receives messages, and keeps member lists scoped to the correct network. |
+| Ergo test server | Local or staging Ergo instance | IRCv3 breadth, SASL failure/success, batch/account/chghost/setname routing | Connects with either system trust, a pinned leaf SHA-256 certificate, or explicit untrusted-certificate mode as configured; verifies SASL success and failure behavior; exercises account-notify, chghost, setname, batch, invite, CTCP, and channel LIST routing. |
+
+For each run, record date, server version if available, enabled capabilities, certificate policy, identity profile, and any failed command or numeric in the project notes before changing code.
+
 ## Architecture Direction
 
 The app should split into four main layers:
@@ -194,6 +209,4 @@ The app should split into four main layers:
 
 ## Next Steps
 
-1. Add live smoke testing notes/matrix for Libera, OFTC, and an Ergo test server.
-2. Add persistence controls for clearing scrollback and exporting/importing workspace state.
-3. Add per-network identity profiles and TLS/certificate controls.
+1. Run the live smoke testing matrix and record network-specific findings.

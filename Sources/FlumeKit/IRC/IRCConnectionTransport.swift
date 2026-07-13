@@ -1,5 +1,7 @@
 import Foundation
+import CryptoKit
 import Network
+import Security
 
 public enum IRCConnectionTransportState: Equatable, Sendable {
     case ready
@@ -33,7 +35,7 @@ public final class NetworkIRCConnectionTransport: IRCConnectionTransport, @unche
             throw IRCSessionError.invalidPort
         }
 
-        let parameters: NWParameters = configuration.useTLS ? .tls : .tcp
+        let parameters = Self.parameters(for: configuration)
         connection = NWConnection(
             host: NWEndpoint.Host(configuration.host),
             port: nwPort,
@@ -84,5 +86,70 @@ public final class NetworkIRCConnectionTransport: IRCConnectionTransport, @unche
 
     public func cancel() {
         connection.cancel()
+    }
+
+    private static func parameters(for configuration: IRCServerConfiguration) -> NWParameters {
+        guard configuration.useTLS else {
+            return .tcp
+        }
+
+        let tlsOptions = NWProtocolTLS.Options()
+        configureTLSOptions(tlsOptions, certificatePolicy: configuration.certificatePolicy)
+        return NWParameters(tls: tlsOptions)
+    }
+
+    private static func configureTLSOptions(
+        _ options: NWProtocolTLS.Options,
+        certificatePolicy: IRCCertificatePolicy
+    ) {
+        sec_protocol_options_set_verify_block(
+            options.securityProtocolOptions,
+            { _, trust, completion in
+                completion(evaluate(trust: trust, certificatePolicy: certificatePolicy))
+            },
+            DispatchQueue.global(qos: .utility)
+        )
+    }
+
+    private static func evaluate(
+        trust: sec_trust_t,
+        certificatePolicy: IRCCertificatePolicy
+    ) -> Bool {
+        switch certificatePolicy {
+        case .systemTrust:
+            return evaluateSystemTrust(trust)
+        case .pinnedLeafSHA256(let fingerprint):
+            return leafCertificateSHA256(trust: trust) == normalizedFingerprint(fingerprint)
+        case .allowUntrustedCertificates:
+            return true
+        }
+    }
+
+    private static func evaluateSystemTrust(_ trust: sec_trust_t) -> Bool {
+        guard let secTrust = sec_trust_copy_ref(trust).takeRetainedValue() as SecTrust? else {
+            return false
+        }
+        return SecTrustEvaluateWithError(secTrust, nil)
+    }
+
+    private static func leafCertificateSHA256(trust: sec_trust_t) -> String? {
+        guard
+            let secTrust = sec_trust_copy_ref(trust).takeRetainedValue() as SecTrust?,
+            let chain = SecTrustCopyCertificateChain(secTrust) as? [SecCertificate],
+            let leaf = chain.first
+        else {
+            return nil
+        }
+
+        let data = SecCertificateCopyData(leaf) as Data
+        return SHA256.hash(data: data)
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
+    private static func normalizedFingerprint(_ fingerprint: String) -> String {
+        fingerprint
+            .filter { $0.isHexDigit }
+            .lowercased()
     }
 }

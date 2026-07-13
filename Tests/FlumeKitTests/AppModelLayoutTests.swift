@@ -70,3 +70,115 @@ func appModelIgnoresRestoredDetachedScenesForMissingBuffers() {
 
     #expect(fixture.model.detachedBuffers.isEmpty)
 }
+
+@Test
+@MainActor
+func workspaceSnapshotNormalizesRuntimeStateForImportAndPersistence() {
+    let networkID = UUID(uuidString: "00000000-0000-0000-0000-000000001111")!
+    let bufferID = UUID(uuidString: "00000000-0000-0000-0000-000000002222")!
+    let configuration = IRCServerConfiguration(
+        host: "irc.example.test",
+        nickname: "me",
+        requestedCapabilities: ["server-time", "message-tags", "draft/unsupported"]
+    )
+    let snapshot = WorkspaceSnapshot(
+        networks: [
+            IRCNetwork(
+                id: networkID,
+                name: "Example",
+                serverAddress: "irc.example.test:6697",
+                serverConfiguration: configuration,
+                capabilityProfile: IRCCapabilityProfile(requested: ["draft/unsupported"]),
+                serverFeatures: IRCServerFeatures(tokens: ["echo-message": nil]),
+                connectionState: .connected,
+                buffers: [
+                    IRCBuffer(
+                        id: bufferID,
+                        kind: .channel,
+                        name: "#swift",
+                        topic: "Topic",
+                        messages: [IRCMessage(kind: .privmsg, sender: "sam", body: "hello", timestamp: .now)],
+                        members: [ChannelMember(nick: "sam", mode: .normal)],
+                        unreadCount: 1,
+                        isJoined: true
+                    )
+                ],
+                unreadCount: 1
+            )
+        ],
+        selection: BufferSelection(networkID: networkID, bufferID: bufferID),
+        selectedThemeID: FlumeTheme.presets[0].id,
+        customThemes: [],
+        scripts: [],
+        hooks: [],
+        notificationSettings: NotificationSettings(),
+        commandAliases: [:],
+        layout: .default
+    )
+
+    let normalized = snapshot.normalizedForRuntime()
+    let normalizedNetwork = normalized.networks[0]
+    let normalizedBuffer = normalizedNetwork.buffers[0]
+
+    #expect(normalizedNetwork.connectionState == .disconnected)
+    #expect(normalizedNetwork.serverFeatures == IRCServerFeatures())
+    #expect(normalizedNetwork.capabilityProfile.requested == configuration.requestedCapabilities)
+    #expect(normalizedBuffer.isJoined == false)
+    #expect(normalizedBuffer.members.isEmpty)
+    #expect(normalizedBuffer.messages == snapshot.networks[0].buffers[0].messages)
+}
+
+@Test
+@MainActor
+func appModelClearsScrollbackAcrossNetworksAndBuffers() {
+    let fixture = makeLayoutModel()
+    fixture.model.networks[0].buffers[0].messages = [
+        IRCMessage(kind: .privmsg, sender: "sam", body: "one", timestamp: .now)
+    ]
+    fixture.model.networks[0].buffers[0].unreadCount = 2
+    fixture.model.networks[0].buffers[1].messages = [
+        IRCMessage(kind: .notice, sender: "maria", body: "two", timestamp: .now)
+    ]
+    fixture.model.networks[0].buffers[1].unreadCount = 1
+    fixture.model.networks[0].unreadCount = 3
+
+    fixture.model.clearScrollback()
+
+    #expect(fixture.model.networks[0].buffers.allSatisfy { $0.messages.isEmpty })
+    #expect(fixture.model.networks[0].buffers.allSatisfy { $0.unreadCount == 0 })
+    #expect(fixture.model.networks[0].unreadCount == 0)
+}
+
+@Test
+@MainActor
+func serverSettingsDraftSwitchesAndStoresIdentityProfiles() {
+    let firstID = UUID(uuidString: "00000000-0000-0000-0000-00000000A001")!
+    let secondID = UUID(uuidString: "00000000-0000-0000-0000-00000000A002")!
+    let network = IRCNetwork(
+        name: "Profiles",
+        serverAddress: "irc.profiles.test:6697",
+        serverConfiguration: IRCServerConfiguration(
+            host: "irc.profiles.test",
+            nickname: "work",
+            username: "work-user",
+            realName: "Work User",
+            identityProfiles: [
+                IRCIdentityProfile(id: firstID, name: "Work", nickname: "work", username: "work-user", realName: "Work User"),
+                IRCIdentityProfile(id: secondID, name: "Personal", nickname: "home", username: "home-user", realName: "Home User", saslUsername: "home-account")
+            ],
+            selectedIdentityProfileID: firstID
+        ),
+        connectionState: .disconnected,
+        buffers: [IRCBuffer(kind: .status, name: "Status", topic: "", messages: [], members: [])]
+    )
+    var draft = ServerSettingsDraft(network: network)
+
+    draft.selectIdentityProfile(secondID)
+    draft.realName = "Updated Home"
+    draft.upsertCurrentIdentityProfile()
+
+    #expect(draft.nickname == "home")
+    #expect(draft.username == "home-user")
+    #expect(draft.saslUsername == "home-account")
+    #expect(draft.identityProfiles.first { $0.id == secondID }?.realName == "Updated Home")
+}

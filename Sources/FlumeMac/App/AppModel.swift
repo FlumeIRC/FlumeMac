@@ -251,6 +251,20 @@ final class AppModel: ObservableObject {
         hooks = updatedHooks
     }
 
+    func workspaceSnapshot() -> WorkspaceSnapshot {
+        WorkspaceSnapshot(
+            networks: networks,
+            selection: selection,
+            selectedThemeID: selectedThemeID,
+            customThemes: customThemes,
+            scripts: scripts,
+            hooks: hooks,
+            notificationSettings: notificationSettings,
+            commandAliases: commandAliases,
+            layout: workspaceLayout
+        )
+    }
+
     func saveScriptSecret(name: String, value: String) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else {
@@ -493,6 +507,51 @@ final class AppModel: ObservableObject {
         workspaceLayout.reset()
     }
 
+    func clearScrollback() {
+        for networkIndex in networks.indices {
+            var clearedUnread = 0
+            for bufferIndex in networks[networkIndex].buffers.indices {
+                clearedUnread += networks[networkIndex].buffers[bufferIndex].unreadCount
+                networks[networkIndex].buffers[bufferIndex].messages.removeAll()
+                networks[networkIndex].buffers[bufferIndex].unreadCount = 0
+            }
+            networks[networkIndex].unreadCount = max(0, networks[networkIndex].unreadCount - clearedUnread)
+        }
+        persistWorkspace()
+    }
+
+    func applyWorkspaceSnapshot(_ snapshot: WorkspaceSnapshot) async {
+        let restored = snapshot.normalizedForRuntime()
+        let shouldPersist = isWorkspacePersistenceEnabled
+        let activeSessions = sessions
+
+        isWorkspacePersistenceEnabled = false
+        for session in activeSessions.values {
+            await session.disconnect()
+        }
+        sessionTasks.values.forEach { $0.cancel() }
+        sessions.removeAll()
+        sessionTasks.removeAll()
+        activeBatches.removeAll()
+        channelLists.removeAll()
+
+        networks = restored.networks
+        selection = restored.selection
+        selectedThemeID = restored.selectedThemeID
+        customThemes = restored.customThemes ?? []
+        scripts = restored.scripts
+        hooks = restored.hooks ?? []
+        notificationSettings = restored.notificationSettings ?? NotificationSettings()
+        commandAliases = restored.commandAliases
+        workspaceLayout = restored.layout ?? .default
+        normalizeSelection()
+        pruneDetachedBuffers()
+        isWorkspacePersistenceEnabled = shouldPersist
+        if shouldPersist {
+            persistWorkspace()
+        }
+    }
+
     @discardableResult
     func detachSelectedBuffer() -> DetachedBuffer? {
         guard let bufferID = selection.bufferID else {
@@ -556,9 +615,12 @@ final class AppModel: ObservableObject {
             host: draft.host,
             port: draft.port,
             useTLS: draft.useTLS,
+            certificatePolicy: draft.certificatePolicy,
             nickname: draft.nickname,
             username: draft.username.isEmpty ? draft.nickname : draft.username,
             realName: draft.realName.isEmpty ? draft.nickname : draft.realName,
+            identityProfiles: draft.identityProfiles,
+            selectedIdentityProfileID: draft.selectedIdentityProfileID,
             password: draft.password.isEmpty ? nil : draft.password,
             saslUsername: draft.saslUsername.isEmpty ? nil : draft.saslUsername,
             saslPassword: draft.saslPassword.isEmpty ? nil : draft.saslPassword,
@@ -1334,19 +1396,7 @@ final class AppModel: ObservableObject {
         guard didFinishInitializing, isWorkspacePersistenceEnabled else {
             return
         }
-
-        let snapshot = WorkspaceSnapshot(
-            networks: networks,
-            selection: selection,
-            selectedThemeID: selectedThemeID,
-            customThemes: customThemes,
-            scripts: scripts,
-            hooks: hooks,
-            notificationSettings: notificationSettings,
-            commandAliases: commandAliases,
-            layout: workspaceLayout
-        )
-        try? workspaceStore.save(snapshot)
+        try? workspaceStore.save(workspaceSnapshot())
     }
 
     private func migratePersistedCredentialsToKeychainIfNeeded() {
@@ -2922,9 +2972,12 @@ struct ServerSettingsDraft: Equatable {
     var host: String
     var port: UInt16
     var useTLS: Bool
+    var certificatePolicy: IRCCertificatePolicy
     var nickname: String
     var username: String
     var realName: String
+    var identityProfiles: [IRCIdentityProfile]
+    var selectedIdentityProfileID: IRCIdentityProfile.ID?
     var password: String
     var saslUsername: String
     var saslPassword: String
@@ -2940,9 +2993,12 @@ struct ServerSettingsDraft: Equatable {
             host = configuration.host
             port = configuration.port
             useTLS = configuration.useTLS
+            certificatePolicy = configuration.certificatePolicy
             nickname = configuration.nickname
             username = configuration.username
             realName = configuration.realName
+            identityProfiles = configuration.identityProfiles
+            selectedIdentityProfileID = configuration.selectedIdentityProfileID
             password = credentials.serverPassword ?? configuration.password ?? ""
             saslUsername = configuration.saslUsername ?? ""
             saslPassword = credentials.saslPassword ?? configuration.saslPassword ?? ""
@@ -2953,9 +3009,13 @@ struct ServerSettingsDraft: Equatable {
             host = "irc.libera.chat"
             port = 6697
             useTLS = true
+            certificatePolicy = .systemTrust
             nickname = "emilio"
             username = "emilio"
             realName = "emilio"
+            let profile = IRCIdentityProfile(name: "Default", nickname: "emilio")
+            identityProfiles = [profile]
+            selectedIdentityProfileID = profile.id
             password = ""
             saslUsername = ""
             saslPassword = ""
@@ -2963,6 +3023,73 @@ struct ServerSettingsDraft: Equatable {
             autoJoinChannels = []
             autoConnect = false
         }
+    }
+
+    mutating func selectIdentityProfile(_ id: IRCIdentityProfile.ID?) {
+        upsertCurrentIdentityProfile()
+        guard let id, let profile = identityProfiles.first(where: { $0.id == id }) else {
+            return
+        }
+
+        selectedIdentityProfileID = profile.id
+        nickname = profile.nickname
+        username = profile.username
+        realName = profile.realName
+        saslUsername = profile.saslUsername ?? ""
+    }
+
+    mutating func upsertCurrentIdentityProfile() {
+        let profile = IRCIdentityProfile(
+            id: selectedIdentityProfileID ?? UUID(),
+            name: selectedIdentityProfileName,
+            nickname: nickname,
+            username: username.isEmpty ? nickname : username,
+            realName: realName.isEmpty ? nickname : realName,
+            saslUsername: saslUsername.isEmpty ? nil : saslUsername
+        ).normalized()
+
+        if let index = identityProfiles.firstIndex(where: { $0.id == profile.id }) {
+            identityProfiles[index] = profile
+        } else {
+            identityProfiles.append(profile)
+        }
+        selectedIdentityProfileID = profile.id
+    }
+
+    mutating func addIdentityProfile() {
+        upsertCurrentIdentityProfile()
+        let profile = IRCIdentityProfile(
+            name: "Identity \(identityProfiles.count + 1)",
+            nickname: nickname,
+            username: username.isEmpty ? nickname : username,
+            realName: realName.isEmpty ? nickname : realName,
+            saslUsername: saslUsername.isEmpty ? nil : saslUsername
+        ).normalized()
+        identityProfiles.append(profile)
+        selectIdentityProfile(profile.id)
+    }
+
+    mutating func removeSelectedIdentityProfile() {
+        guard let selectedIdentityProfileID, identityProfiles.count > 1 else {
+            return
+        }
+
+        identityProfiles.removeAll { $0.id == selectedIdentityProfileID }
+        selectIdentityProfile(identityProfiles.first?.id)
+    }
+
+    var selectedIdentityProfileName: String {
+        identityProfiles.first { $0.id == selectedIdentityProfileID }?.name ?? "Default"
+    }
+
+    mutating func setSelectedIdentityProfileName(_ name: String) {
+        guard let selectedIdentityProfileID,
+              let index = identityProfiles.firstIndex(where: { $0.id == selectedIdentityProfileID })
+        else {
+            return
+        }
+
+        identityProfiles[index].name = name
     }
 }
 
@@ -2972,9 +3099,12 @@ private extension IRCServerConfiguration {
             host: host,
             port: port,
             useTLS: useTLS,
+            certificatePolicy: certificatePolicy,
             nickname: nickname,
             username: username,
             realName: realName,
+            identityProfiles: identityProfiles,
+            selectedIdentityProfileID: selectedIdentityProfileID,
             password: nil,
             saslUsername: saslUsername,
             saslPassword: nil,

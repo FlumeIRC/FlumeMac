@@ -4,9 +4,12 @@ public struct IRCServerConfiguration: Codable, Equatable, Hashable, Sendable {
     public var host: String
     public var port: UInt16
     public var useTLS: Bool
+    public var certificatePolicy: IRCCertificatePolicy
     public var nickname: String
     public var username: String
     public var realName: String
+    public var identityProfiles: [IRCIdentityProfile]
+    public var selectedIdentityProfileID: IRCIdentityProfile.ID?
     public var password: String?
     public var saslUsername: String?
     public var saslPassword: String?
@@ -18,9 +21,12 @@ public struct IRCServerConfiguration: Codable, Equatable, Hashable, Sendable {
         case host
         case port
         case useTLS
+        case certificatePolicy
         case nickname
         case username
         case realName
+        case identityProfiles
+        case selectedIdentityProfileID
         case password
         case saslUsername
         case saslPassword
@@ -33,9 +39,12 @@ public struct IRCServerConfiguration: Codable, Equatable, Hashable, Sendable {
         host: String,
         port: UInt16 = 6697,
         useTLS: Bool = true,
+        certificatePolicy: IRCCertificatePolicy = .systemTrust,
         nickname: String,
         username: String? = nil,
         realName: String? = nil,
+        identityProfiles: [IRCIdentityProfile] = [],
+        selectedIdentityProfileID: IRCIdentityProfile.ID? = nil,
         password: String? = nil,
         saslUsername: String? = nil,
         saslPassword: String? = nil,
@@ -46,9 +55,25 @@ public struct IRCServerConfiguration: Codable, Equatable, Hashable, Sendable {
         self.host = host
         self.port = port
         self.useTLS = useTLS
+        self.certificatePolicy = certificatePolicy
         self.nickname = nickname
         self.username = username ?? nickname
         self.realName = realName ?? nickname
+        self.identityProfiles = Self.normalizedIdentityProfiles(
+            identityProfiles,
+            fallback: IRCIdentityProfile(
+                id: selectedIdentityProfileID ?? UUID(),
+                name: "Default",
+                nickname: nickname,
+                username: username ?? nickname,
+                realName: realName ?? nickname,
+                saslUsername: saslUsername
+            )
+        )
+        self.selectedIdentityProfileID = Self.selectedIdentityProfileID(
+            selectedIdentityProfileID,
+            profiles: self.identityProfiles
+        )
         self.password = password
         self.saslUsername = saslUsername
         self.saslPassword = saslPassword
@@ -70,9 +95,12 @@ public struct IRCServerConfiguration: Codable, Equatable, Hashable, Sendable {
             host: host,
             port: try container.decodeIfPresent(UInt16.self, forKey: .port) ?? 6697,
             useTLS: try container.decodeIfPresent(Bool.self, forKey: .useTLS) ?? true,
+            certificatePolicy: try container.decodeIfPresent(IRCCertificatePolicy.self, forKey: .certificatePolicy) ?? .systemTrust,
             nickname: nickname,
             username: try container.decodeIfPresent(String.self, forKey: .username),
             realName: try container.decodeIfPresent(String.self, forKey: .realName),
+            identityProfiles: try container.decodeIfPresent([IRCIdentityProfile].self, forKey: .identityProfiles) ?? [],
+            selectedIdentityProfileID: try container.decodeIfPresent(IRCIdentityProfile.ID.self, forKey: .selectedIdentityProfileID),
             password: try container.decodeIfPresent(String.self, forKey: .password),
             saslUsername: try container.decodeIfPresent(String.self, forKey: .saslUsername),
             saslPassword: try container.decodeIfPresent(String.self, forKey: .saslPassword),
@@ -87,9 +115,12 @@ public struct IRCServerConfiguration: Codable, Equatable, Hashable, Sendable {
         try container.encode(host, forKey: .host)
         try container.encode(port, forKey: .port)
         try container.encode(useTLS, forKey: .useTLS)
+        try container.encode(certificatePolicy, forKey: .certificatePolicy)
         try container.encode(nickname, forKey: .nickname)
         try container.encode(username, forKey: .username)
         try container.encode(realName, forKey: .realName)
+        try container.encode(identityProfiles, forKey: .identityProfiles)
+        try container.encodeIfPresent(selectedIdentityProfileID, forKey: .selectedIdentityProfileID)
         try container.encodeIfPresent(password, forKey: .password)
         try container.encodeIfPresent(saslUsername, forKey: .saslUsername)
         try container.encodeIfPresent(saslPassword, forKey: .saslPassword)
@@ -100,6 +131,13 @@ public struct IRCServerConfiguration: Codable, Equatable, Hashable, Sendable {
 
     public var usesSASLPlain: Bool {
         saslPassword != nil
+    }
+
+    public var selectedIdentityProfile: IRCIdentityProfile? {
+        guard let selectedIdentityProfileID else {
+            return identityProfiles.first
+        }
+        return identityProfiles.first { $0.id == selectedIdentityProfileID } ?? identityProfiles.first
     }
 
     private static func normalizedAutoJoinChannels(_ channels: [String]) -> [String] {
@@ -120,6 +158,115 @@ public struct IRCServerConfiguration: Codable, Equatable, Hashable, Sendable {
 
     private static func isChannelName(_ value: String) -> Bool {
         value.hasPrefix("#") || value.hasPrefix("&") || value.hasPrefix("+") || value.hasPrefix("!")
+    }
+
+    private static func normalizedIdentityProfiles(
+        _ profiles: [IRCIdentityProfile],
+        fallback: IRCIdentityProfile
+    ) -> [IRCIdentityProfile] {
+        var seen = Set<IRCIdentityProfile.ID>()
+        let normalized = profiles.compactMap { profile -> IRCIdentityProfile? in
+            guard seen.insert(profile.id).inserted else {
+                return nil
+            }
+            return profile.normalized()
+        }
+        return normalized.isEmpty ? [fallback.normalized()] : normalized
+    }
+
+    private static func selectedIdentityProfileID(
+        _ selectedID: IRCIdentityProfile.ID?,
+        profiles: [IRCIdentityProfile]
+    ) -> IRCIdentityProfile.ID? {
+        if let selectedID, profiles.contains(where: { $0.id == selectedID }) {
+            return selectedID
+        }
+        return profiles.first?.id
+    }
+}
+
+public struct IRCIdentityProfile: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var nickname: String
+    public var username: String
+    public var realName: String
+    public var saslUsername: String?
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        nickname: String,
+        username: String? = nil,
+        realName: String? = nil,
+        saslUsername: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.nickname = nickname
+        self.username = username ?? nickname
+        self.realName = realName ?? nickname
+        self.saslUsername = saslUsername
+    }
+
+    public func normalized() -> IRCIdentityProfile {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNickname = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackNickname = trimmedNickname.isEmpty ? "nickname" : trimmedNickname
+        let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRealName = realName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSASLUsername = saslUsername?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return IRCIdentityProfile(
+            id: id,
+            name: trimmedName.isEmpty ? fallbackNickname : trimmedName,
+            nickname: fallbackNickname,
+            username: trimmedUsername.isEmpty ? fallbackNickname : trimmedUsername,
+            realName: trimmedRealName.isEmpty ? fallbackNickname : trimmedRealName,
+            saslUsername: trimmedSASLUsername?.isEmpty == false ? trimmedSASLUsername : nil
+        )
+    }
+}
+
+public enum IRCCertificatePolicy: Codable, Equatable, Hashable, Sendable {
+    case systemTrust
+    case pinnedLeafSHA256(String)
+    case allowUntrustedCertificates
+
+    private enum CodingKeys: String, CodingKey {
+        case mode
+        case fingerprint
+    }
+
+    private enum Mode: String, Codable {
+        case systemTrust
+        case pinnedLeafSHA256
+        case allowUntrustedCertificates
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let mode = try container.decodeIfPresent(Mode.self, forKey: .mode) ?? .systemTrust
+        switch mode {
+        case .systemTrust:
+            self = .systemTrust
+        case .pinnedLeafSHA256:
+            self = .pinnedLeafSHA256(try container.decodeIfPresent(String.self, forKey: .fingerprint) ?? "")
+        case .allowUntrustedCertificates:
+            self = .allowUntrustedCertificates
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .systemTrust:
+            try container.encode(Mode.systemTrust, forKey: .mode)
+        case .pinnedLeafSHA256(let fingerprint):
+            try container.encode(Mode.pinnedLeafSHA256, forKey: .mode)
+            try container.encode(fingerprint, forKey: .fingerprint)
+        case .allowUntrustedCertificates:
+            try container.encode(Mode.allowUntrustedCertificates, forKey: .mode)
+        }
     }
 }
 

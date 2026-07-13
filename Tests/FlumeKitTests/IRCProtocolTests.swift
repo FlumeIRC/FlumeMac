@@ -135,6 +135,40 @@ func rfc1459CaseMappingFoldsSpecialCharacters() {
 }
 
 @Test
+func serverConfigurationPersistsIdentityProfilesAndCertificatePolicy() throws {
+    let profileID = UUID(uuidString: "00000000-0000-0000-0000-00000000ABCD")!
+    let configuration = IRCServerConfiguration(
+        host: "irc.example.test",
+        port: 6697,
+        useTLS: true,
+        certificatePolicy: .pinnedLeafSHA256("AA:BB:CC"),
+        nickname: "nick",
+        username: "user",
+        realName: "Real Name",
+        identityProfiles: [
+            IRCIdentityProfile(
+                id: profileID,
+                name: "Work",
+                nickname: "worknick",
+                username: "workuser",
+                realName: "Work User",
+                saslUsername: "work-account"
+            )
+        ],
+        selectedIdentityProfileID: profileID,
+        saslUsername: "work-account"
+    )
+
+    let data = try JSONEncoder().encode(configuration)
+    let decoded = try JSONDecoder().decode(IRCServerConfiguration.self, from: data)
+
+    #expect(decoded.certificatePolicy == .pinnedLeafSHA256("AA:BB:CC"))
+    #expect(decoded.selectedIdentityProfileID == profileID)
+    #expect(decoded.identityProfiles == configuration.identityProfiles)
+    #expect(decoded.selectedIdentityProfile?.nickname == "worknick")
+}
+
+@Test
 func ctcpRoundTripsRequestsAndActions() {
     let ping = IRCCTCPMessage(command: "PING", parameters: "123")
     #expect(IRCCTCPMessage.parse(ping.encoded) == ping)

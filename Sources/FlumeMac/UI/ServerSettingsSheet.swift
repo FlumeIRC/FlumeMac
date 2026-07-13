@@ -9,12 +9,16 @@ struct ServerSettingsSheet: View {
     @State private var portText: String
     @State private var capabilityText: String
     @State private var autoJoinText: String
+    @State private var certificatePolicyMode: CertificatePolicyMode
+    @State private var pinnedCertificateFingerprint: String
 
     init(draft: ServerSettingsDraft) {
         _draft = State(initialValue: draft)
         _portText = State(initialValue: "\(draft.port)")
         _capabilityText = State(initialValue: draft.requestedCapabilities.joined(separator: " "))
         _autoJoinText = State(initialValue: draft.autoJoinChannels.joined(separator: ", "))
+        _certificatePolicyMode = State(initialValue: CertificatePolicyMode(policy: draft.certificatePolicy))
+        _pinnedCertificateFingerprint = State(initialValue: draft.certificatePolicy.pinnedFingerprint ?? "")
     }
 
     var body: some View {
@@ -53,10 +57,54 @@ struct ServerSettingsSheet: View {
                         Toggle("Use TLS", isOn: $draft.useTLS)
                     }
 
+                    if draft.useTLS {
+                        Picker("Certificate", selection: $certificatePolicyMode) {
+                            ForEach(CertificatePolicyMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+
+                        if certificatePolicyMode == .pinnedLeafSHA256 {
+                            TextField("Leaf SHA-256 fingerprint", text: $pinnedCertificateFingerprint)
+                                #if os(iOS)
+                                .autocorrectionDisabled()
+                                #endif
+                        }
+                    }
+
                     Toggle("Connect on launch", isOn: $draft.autoConnect)
                 }
 
                 Section("Identity") {
+                    Picker("Profile", selection: Binding(
+                        get: { draft.selectedIdentityProfileID },
+                        set: { draft.selectIdentityProfile($0) }
+                    )) {
+                        ForEach(draft.identityProfiles) { profile in
+                            Text(profile.name).tag(Optional(profile.id))
+                        }
+                    }
+
+                    TextField("Profile name", text: Binding(
+                        get: { draft.selectedIdentityProfileName },
+                        set: { draft.setSelectedIdentityProfileName($0) }
+                    ))
+
+                    HStack {
+                        Button {
+                            draft.addIdentityProfile()
+                        } label: {
+                            Label("Add Profile", systemImage: "plus")
+                        }
+
+                        Button(role: .destructive) {
+                            draft.removeSelectedIdentityProfile()
+                        } label: {
+                            Label("Remove", systemImage: "minus")
+                        }
+                        .disabled(draft.identityProfiles.count <= 1)
+                    }
+
                     TextField("Nickname", text: $draft.nickname)
                     if let nicknameError {
                         Text(nicknameError)
@@ -149,6 +197,8 @@ struct ServerSettingsSheet: View {
 
         draft.port = port
         draft.nickname = preparedNickname
+        draft.certificatePolicy = draft.useTLS ? certificatePolicyMode.policy(fingerprint: pinnedCertificateFingerprint) : .systemTrust
+        draft.upsertCurrentIdentityProfile()
         draft.requestedCapabilities = IRCCapabilityProfile.normalized(
             capabilityText.split(separator: " ").map(String.init)
         )
@@ -179,5 +229,55 @@ struct ServerSettingsSheet: View {
 
     private func isChannelName(_ value: String) -> Bool {
         value.hasPrefix("#") || value.hasPrefix("&") || value.hasPrefix("+") || value.hasPrefix("!")
+    }
+}
+
+private enum CertificatePolicyMode: String, CaseIterable, Identifiable {
+    case systemTrust
+    case pinnedLeafSHA256
+    case allowUntrustedCertificates
+
+    var id: String { rawValue }
+
+    init(policy: IRCCertificatePolicy) {
+        switch policy {
+        case .systemTrust:
+            self = .systemTrust
+        case .pinnedLeafSHA256:
+            self = .pinnedLeafSHA256
+        case .allowUntrustedCertificates:
+            self = .allowUntrustedCertificates
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .systemTrust:
+            "System Trust"
+        case .pinnedLeafSHA256:
+            "Pinned Leaf SHA-256"
+        case .allowUntrustedCertificates:
+            "Allow Untrusted"
+        }
+    }
+
+    func policy(fingerprint: String) -> IRCCertificatePolicy {
+        switch self {
+        case .systemTrust:
+            .systemTrust
+        case .pinnedLeafSHA256:
+            .pinnedLeafSHA256(fingerprint)
+        case .allowUntrustedCertificates:
+            .allowUntrustedCertificates
+        }
+    }
+}
+
+private extension IRCCertificatePolicy {
+    var pinnedFingerprint: String? {
+        if case .pinnedLeafSHA256(let fingerprint) = self {
+            return fingerprint
+        }
+        return nil
     }
 }
